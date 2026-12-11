@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="一键签到" />
+  <title>一键定位签到</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="vendor/leaflet.css" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <main class="checkin-shell">
+    <section id="checkinCard" class="checkin-card">
+      <!-- 顶部身份栏 -->
+      <div id="topUserBar" class="top-bar hidden">
+        <span class="user-pill">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+            <circle cx="12" cy="7" r="4"></circle>
+          </svg>
+          <span id="currentUserNameText">--</span>
+        </span>
+        <button type="button" id="changeNameBtn" class="link-btn">切换</button>
+      </div>
+
+      <!-- 视图 1：首次输入姓名 -->
+      <div id="nameSetupView" class="hidden">
+        <div class="status-icon-wrap icon-user">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+            <circle cx="12" cy="7" r="4"></circle>
+          </svg>
+        </div>
+        <h1 class="status-title">请输入姓名</h1>
+        <form id="nameForm">
+          <div style="margin-bottom: 14px;">
+            <input
+              type="text"
+              id="nameInput"
+              class="input-field"
+              placeholder="姓名"
+              maxlength="30"
+              autocomplete="name"
+              style="text-align: center;"
+              required
+            />
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">立即签到</button>
+        </form>
+      </div>
+
+      <!-- 视图 2：定位中 -->
+      <div id="locatingView" class="hidden">
+        <div class="status-icon-wrap icon-locating">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"></circle>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+        </div>
+        <h1 class="status-title" style="margin-bottom: 6px;">正在定位签到...</h1>
+      </div>
+
+      <!-- 视图 3：签到成功 / 今日已签到 -->
+      <div id="successView" class="hidden">
+        <div class="status-icon-wrap icon-success">
+          <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+            <polyline points="20 6 9 17 4 12"></polyline>
+          </svg>
+        </div>
+        <h1 id="okTitle" class="status-title" style="color: #059669;">签到成功</h1>
+
+        <div class="detail-box">
+          <div class="detail-row">
+            <span class="detail-label">姓名</span>
+            <span id="okName" class="detail-val">--</span>
+          </div>
+          <div id="okAddrRow" class="detail-row">
+            <span class="detail-label">地点</span>
+            <span id="okAddr" class="detail-val">--</span>
+          </div>
+          <div class="detail-row">
+            <span class="detail-label">时间</span>
+            <span id="okTime" class="detail-val">--</span>
+          </div>
+        </div>
+
+        <span id="okBadge" class="auto-close-pill">已完成今日考勤</span>
+      </div>
+
+      <!-- 视图 4：不在范围内 / 定位异常 -->
+      <div id="errorView" class="hidden">
+        <div class="status-icon-wrap icon-error" style="width: 64px; height: 64px; margin-bottom: 14px;">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="8" x2="12" y2="12.5"></line>
+            <line x1="12" y1="16.5" x2="12.01" y2="16.5"></line>
+          </svg>
+        </div>
+        <h1 id="errTitle" class="status-title" style="color: #dc2626; margin-bottom: 16px;">不在签到范围内</h1>
+
+        <!-- 仅展示当前位置小地图，不显示与标准地点的距离或连线 -->
+        <div id="userCurrentMap" class="user-mini-map hidden"></div>
+
+        <div class="detail-box">
+          <div class="detail-row">
+            <span class="detail-label">当前位置</span>
+            <span id="errUserAddr" class="detail-val">--</span>
+          </div>
+        </div>
+
+        <button type="button" id="retryBtn" class="btn btn-primary btn-block">
+          重新签到
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <script src="vendor/leaflet.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/db.js"></script>
+  <script src="js/geo.js"></script>
+  <script>
+    (function () {
+      const card = document.getElementById("checkinCard");
+      const topUserBar = document.getElementById("topUserBar");
+      const currentUserNameText = document.getElementById("currentUserNameText");
+      const changeNameBtn = document.getElementById("changeNameBtn");
+
+      const nameSetupView = document.getElementById("nameSetupView");
+      const locatingView = document.getElementById("locatingView");
+      const successView = document.getElementById("successView");
+      const errorView = document.getElementById("errorView");
+
+      const nameForm = document.getElementById("nameForm");
+      const nameInput = document.getElementById("nameInput");
+      const retryBtn = document.getElementById("retryBtn");
+
+      function showOnlyView(viewEl, cardStateClass) {
+        [nameSetupView, locatingView, successView, errorView].forEach((v) =>
+          v.classList.add("hidden")
+        );
+        card.classList.remove("state-success", "state-error");
+        if (cardStateClass) card.classList.add(cardStateClass);
+        viewEl.classList.remove("hidden");
+      }
+
+      function formatTimeShort(dateInput) {
+        const date = dateInput ? new Date(dateInput) : new Date();
+        if (isNaN(date.getTime())) return "--";
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+          date.getHours()
+        )}:${pad(date.getMinutes())}`;
+      }
+
+      function getCurrentPositionPromise() {
+        return CheckinGeo.getBestPosition({
+          desiredAccuracy: 35,
+          sampleWindowMs: 3200,
+          maxTimeoutMs: 12000
+        });
+      }
+
+      async function startAutoCheckin() {
+        const userName = CheckinDB.getSavedUserName();
+        if (!userName) {
+          topUserBar.classList.add("hidden");
+          showOnlyView(nameSetupView, "");
+          setTimeout(() => nameInput.focus(), 80);
+          return;
+        }
+
+        currentUserNameText.textContent = userName;
+        topUserBar.classList.remove("hidden");
+        showOnlyView(locatingView, "");
+
+        const [settings, todayCheck] = await Promise.all([
+          CheckinDB.getSettings(),
+          CheckinDB.checkAlreadySignedToday(userName)
+        ]);
+
+        if (todayCheck && todayCheck.signed) {
+          renderSuccessView({
+            alreadySigned: true,
+            userName,
+            settings,
+            existingRecord: todayCheck.record
+          });
+          return;
+        }
+
+        const allowedIpList = (settings.allowedIps || "")
+          .split(/[,，;\s]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        let pos = null;
+        let geoError = null;
+
+        try {
+          pos = await getCurrentPositionPromise();
+        } catch (err) {
+          geoError = err;
+        }
+
+        let distanceMeters = null;
+        let userLat = null;
+        let userLng = null;
+        let accuracyMeters = null;
+        let userAddress = "";
+
+        if (pos && pos.coords) {
+          userLat = Number(pos.coords.latitude.toFixed(6));
+          userLng = Number(pos.coords.longitude.toFixed(6));
+          accuracyMeters = Math.round(pos.coords.accuracy || 0);
+          distanceMeters = CheckinDB.calculateDistanceMeters(
+            userLat,
+            userLng,
+            settings.targetLat,
+            settings.targetLng
+          );
+          userAddress = await CheckinGeo.reverseGeocode(userLat, userLng);
+        }
+
+        let isWithinRange =
+          distanceMeters !== null && distanceMeters <= settings.radiusMeters;
+        let verifyMethod = "定位校验";
+
+        if (!isWithinRange && allowedIpList.length > 0) {
+          const currentIp = await CheckinDB.fetchPublicIp();
+          if (currentIp && allowedIpList.includes(currentIp)) {
+            isWithinRange = true;
+            verifyMethod = "指定网络校验";
+            if (!userAddress) userAddress = settings.locationName;
+          }
+        }
+
+        if (isWithinRange) {
+          let submitRes;
+          try {
+            submitRes = await CheckinDB.submitSuccessRecord({
+              userName,
+              lat: userLat,
+              lng: userLng,
+              distanceMeters,
+              accuracyMeters,
+              verifyMethod,
+              locationName: settings.locationName,
+              userAddress
+            });
+          } catch (_) {
+            renderErrorView({
+              title: "网络异常",
+              userAddrText: "请检查网络后重试",
+              userLat,
+              userLng
+            });
+            return;
+          }
+
+          renderSuccessView({
+            alreadySigned: Boolean(submitRes && submitRes.alreadySigned),
+            userName,
+            settings,
+            userAddress,
+            existingRecord: submitRes ? submitRes.record : null
+          });
+          return;
+        }
+
+        if (geoError) {
+          let title = "无法获取位置";
+          let hint = "请开启设备定位权限";
+          if (geoError.code === 1) {
+            title = "未开启位置权限";
+            hint = "请允许位置权限后重试";
+          } else if (geoError.code === 3) {
+            title = "定位超时";
+            hint = "信号较弱，请重试";
+          }
+          renderErrorView({
+            title,
+            userAddrText: hint,
+            userLat: null,
+            userLng: null
+          });
+          return;
+        }
+
+        renderErrorView({
+          title: "位置异常 · 不在范围内",
+          userAddrText: userAddress || "未知地点",
+          userLat,
+          userLng
+        });
+      }
+
+      function renderSuccessView({
+        alreadySigned,
+        userName,
+        settings,
+        userAddress,
+        existingRecord
+      }) {
+        document.getElementById("okTitle").textContent = alreadySigned
+          ? "今日已签到"
+          : "签到成功";
+        document.getElementById("okBadge").textContent = alreadySigned
+          ? "今日无需重复签到"
+          : "已完成今日签到";
+        document.getElementById("okName").textContent = userName;
+
+        const addr =
+          userAddress ||
+          (existingRecord && existingRecord.user_address) ||
+          (existingRecord && existingRecord.location_name) ||
+          settings.locationName;
+        const okAddrRow = document.getElementById("okAddrRow");
+        if (addr) {
+          document.getElementById("okAddr").textContent = addr;
+          okAddrRow.classList.remove("hidden");
+        } else {
+          okAddrRow.classList.add("hidden");
+        }
+
+        document.getElementById("okTime").textContent =
+          alreadySigned && existingRecord && existingRecord.created_at
+            ? formatTimeShort(existingRecord.created_at)
+            : formatTimeShort(new Date());
+
+        showOnlyView(successView, "state-success");
+      }
+
+      function renderErrorView({ title, userAddrText, userLat, userLng }) {
+        document.getElementById("errTitle").textContent = title;
+        document.getElementById("errUserAddr").textContent = userAddrText;
+        showOnlyView(errorView, "state-error");
+        CheckinGeo.renderCurrentLocationMap("userCurrentMap", userLat, userLng);
+      }
+
+      nameForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const val = CheckinDB.saveUserName(nameInput.value);
+        if (!val) return;
+        startAutoCheckin();
+      });
+
+      changeNameBtn.addEventListener("click", () => {
+        nameInput.value = CheckinDB.getSavedUserName();
+        showOnlyView(nameSetupView, "");
+        setTimeout(() => nameInput.select(), 60);
+      });
+
+      retryBtn.addEventListener("click", () => {
+        startAutoCheckin();
+      });
+
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("sw.js").catch(() => {});
+      }
+
+      startAutoCheckin();
+    })();
+  </script>
+</body>
+</html>
