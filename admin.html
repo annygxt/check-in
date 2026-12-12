@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>签到管理后台</title>
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="stylesheet" href="vendor/leaflet.css" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- 登录界面 -->
+  <main id="loginShell" class="checkin-shell">
+    <section class="checkin-card">
+      <div class="status-icon-wrap icon-user">
+        <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+      </div>
+      <h1 class="status-title">管理员登录</h1>
+
+      <form id="loginForm" style="text-align: left;">
+        <div id="emailGroup" style="margin-bottom: 12px;">
+          <input type="email" id="adminEmail" class="input-field" placeholder="管理员邮箱" />
+        </div>
+        <div style="margin-bottom: 16px;">
+          <input type="password" id="adminPassword" class="input-field" placeholder="管理员密码" required />
+        </div>
+        <p id="loginError" class="hidden" style="color: #dc2626; font-size: 13px; margin-bottom: 12px; text-align: center;"></p>
+        <button type="submit" id="loginSubmitBtn" class="btn btn-primary btn-block">登录</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- 后台主界面 -->
+  <div id="dashboardShell" class="admin-container hidden">
+    <header class="admin-header">
+      <h1>
+        <span>签到管理后台</span>
+        <span id="modeBadge" class="mode-badge mode-local">本地模式</span>
+      </h1>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <a href="index.html" target="_blank" class="btn btn-outline" style="padding: 8px 14px; font-size: 13.5px;">打开签到页</a>
+        <button type="button" id="refreshBtn" class="btn btn-outline" style="padding: 8px 14px; font-size: 13.5px;">刷新</button>
+        <button type="button" id="logoutBtn" class="btn btn-outline" style="padding: 8px 14px; font-size: 13.5px;">退出</button>
+      </div>
+    </header>
+
+    <!-- 统计概览卡片 -->
+    <section class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">今日签到</div>
+        <div id="statToday" class="stat-value">0 人</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">记录总数</div>
+        <div id="statFiltered" class="stat-value">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">当前签到点</div>
+        <div id="statRule" class="stat-value" style="font-size: 15.5px; line-height: 1.45; margin-top: 4px;">--</div>
+      </div>
+    </section>
+
+    <!-- 地图选点与打卡范围设置 -->
+    <section class="panel">
+      <div class="panel-header">
+        <span class="panel-title">签到范围设置</span>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button type="button" id="useMyLocationBtn" class="btn btn-outline" style="padding: 7px 13px; font-size: 13px;">
+            定位当前位置
+          </button>
+          <button type="button" id="useMyIpBtn" class="btn btn-outline" style="padding: 7px 13px; font-size: 13px;">
+            填入当前网络 IP
+          </button>
+        </div>
+      </div>
+
+      <div class="map-search-bar">
+        <div class="map-search-input-wrap">
+          <input
+            type="text"
+            id="placeSearchInput"
+            class="input-field"
+            placeholder="搜索城市、学校、写字楼或街道..."
+          />
+          <button type="button" id="placeSearchBtn" class="btn btn-primary" style="padding: 10px 18px; font-size: 14px; white-space: nowrap;">
+            搜索
+          </button>
+        </div>
+        <div id="searchResultsBox" class="search-results-dropdown hidden"></div>
+      </div>
+
+      <div id="adminMapContainer" class="admin-map-box"></div>
+
+      <form id="settingsForm" style="margin-top: 16px;">
+        <input type="hidden" id="cfgLat" required />
+        <input type="hidden" id="cfgLng" required />
+
+        <div class="form-grid">
+          <div class="form-group" style="grid-column: span 2;">
+            <label for="cfgLocationName">签到地点</label>
+            <input type="text" id="cfgLocationName" class="input-field" placeholder="点击地图自动识别地点名称" required />
+          </div>
+          <div class="form-group">
+            <label for="cfgRadius">有效半径（米）</label>
+            <input type="number" min="10" max="50000" id="cfgRadius" class="input-field" required />
+          </div>
+          <div class="form-group">
+            <label for="cfgAllowedIps">指定网络 IP 白名单（选填）</label>
+            <input type="text" id="cfgAllowedIps" class="input-field" placeholder="选填，用于插网线台式电脑" />
+          </div>
+        </div>
+
+        <div style="margin-top: 16px; display: flex; justify-content: flex-end;">
+          <button type="submit" id="saveSettingsBtn" class="btn btn-primary" style="padding: 10px 24px; font-size: 14px;">
+            保存设置
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 签到数据列表与导出 Excel -->
+    <section class="panel">
+      <div class="panel-header">
+        <span class="panel-title">签到记录</span>
+        <button type="button" id="exportExcelBtn" class="btn btn-success" style="padding: 9px 18px; font-size: 14px;">
+          导出 Excel
+        </button>
+      </div>
+
+      <div class="filter-bar">
+        <input type="text" id="filterName" class="input-field" placeholder="搜索姓名" />
+        <input type="date" id="filterDateFrom" class="input-field" />
+        <span style="color: var(--text-muted); font-size: 13px;">—</span>
+        <input type="date" id="filterDateTo" class="input-field" />
+        <button type="button" id="filterTodayBtn" class="btn btn-outline" style="padding: 8px 12px; font-size: 13px;">今日</button>
+        <button type="button" id="filterResetBtn" class="btn btn-outline" style="padding: 8px 12px; font-size: 13px;">全部</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>序号</th>
+              <th>姓名</th>
+              <th>签到时间</th>
+              <th>签到位置</th>
+              <th>设备</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="recordsTbody"></tbody>
+        </table>
+        <div id="emptyState" class="empty-state hidden">暂无签到记录</div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="vendor/leaflet.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/db.js"></script>
+  <script src="js/geo.js"></script>
+  <script src="js/excel.js"></script>
+  <script>
+    (function () {
+      const loginShell = document.getElementById("loginShell");
+      const dashboardShell = document.getElementById("dashboardShell");
+      const loginForm = document.getElementById("loginForm");
+      const emailGroup = document.getElementById("emailGroup");
+      const adminEmail = document.getElementById("adminEmail");
+      const adminPassword = document.getElementById("adminPassword");
+      const loginError = document.getElementById("loginError");
+      const modeBadge = document.getElementById("modeBadge");
+
+      const recordsTbody = document.getElementById("recordsTbody");
+      const emptyState = document.getElementById("emptyState");
+      const filterName = document.getElementById("filterName");
+      const filterDateFrom = document.getElementById("filterDateFrom");
+      const filterDateTo = document.getElementById("filterDateTo");
+
+      const placeSearchInput = document.getElementById("placeSearchInput");
+      const placeSearchBtn = document.getElementById("placeSearchBtn");
+      const searchResultsBox = document.getElementById("searchResultsBox");
+
+      let allRecords = [];
+      let currentSettings = null;
+      let pickerMapCtrl = null;
+      let toastTimer = null;
+
+      function showToast(msg) {
+        const el = document.getElementById("toast");
+        el.textContent = msg;
+        el.classList.add("show");
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+      }
+
+      function pad(n) {
+        return String(n).padStart(2, "0");
+      }
+
+      function toLocalDateStr(isoStr) {
+        const d = new Date(isoStr);
+        if (isNaN(d.getTime())) return "";
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      }
+
+      function toLocalTimeStr(isoStr) {
+        const d = new Date(isoStr);
+        if (isNaN(d.getTime())) return "";
+        return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      }
+
+      function toLocalDateTimeStr(isoStr) {
+        const d = new Date(isoStr);
+        if (isNaN(d.getTime())) return isoStr || "--";
+        return `${toLocalDateStr(isoStr)} ${toLocalTimeStr(isoStr)}`;
+      }
+
+      function initAuthView() {
+        const cloud = CheckinDB.isCloudMode();
+        if (cloud) {
+          emailGroup.classList.remove("hidden");
+          adminEmail.required = true;
+          modeBadge.textContent = "云端已连接";
+          modeBadge.className = "mode-badge mode-cloud";
+        } else {
+          emailGroup.classList.add("hidden");
+          adminEmail.required = false;
+          adminPassword.value = "admin";
+          modeBadge.textContent = "本地测试";
+          modeBadge.className = "mode-badge mode-local";
+        }
+
+        const session = CheckinDB.getAdminSession();
+        if (session) {
+          enterDashboard();
+        } else {
+          loginShell.classList.remove("hidden");
+          dashboardShell.classList.add("hidden");
+        }
+      }
+
+      loginForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        loginError.classList.add("hidden");
+        const btn = document.getElementById("loginSubmitBtn");
+        btn.disabled = true;
+        btn.textContent = "登录中...";
+        try {
+          await CheckinDB.adminLogin(adminEmail.value, adminPassword.value);
+          enterDashboard();
+        } catch (err) {
+          loginError.textContent = err.message || "登录失败";
+          loginError.classList.remove("hidden");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "登录";
+        }
+      });
+
+      document.getElementById("logoutBtn").addEventListener("click", () => {
+        CheckinDB.adminLogout();
+        initAuthView();
+      });
+
+      async function enterDashboard() {
+        loginShell.classList.add("hidden");
+        dashboardShell.classList.remove("hidden");
+        await Promise.all([loadSettingsAndMap(), reloadRecords()]);
+      }
+
+      async function loadSettingsAndMap() {
+        currentSettings = await CheckinDB.getSettings();
+        document.getElementById("cfgLocationName").value = currentSettings.locationName;
+        document.getElementById("cfgLat").value = currentSettings.targetLat;
+        document.getElementById("cfgLng").value = currentSettings.targetLng;
+        document.getElementById("cfgRadius").value = currentSettings.radiusMeters;
+        document.getElementById("cfgAllowedIps").value = currentSettings.allowedIps || "";
+        updateRuleCard();
+
+        if (!pickerMapCtrl) {
+          pickerMapCtrl = CheckinGeo.createAdminPickerMap("adminMapContainer", {
+            lat: currentSettings.targetLat,
+            lng: currentSettings.targetLng,
+            radiusMeters: currentSettings.radiusMeters,
+            onPick({ lat, lng, resolving, address }) {
+              document.getElementById("cfgLat").value = lat;
+              document.getElementById("cfgLng").value = lng;
+              if (!resolving && address) {
+                document.getElementById("cfgLocationName").value = address;
+              }
+            }
+          });
+        } else {
+          pickerMapCtrl.setWgsCenter(
+            currentSettings.targetLat,
+            currentSettings.targetLng,
+            currentSettings.radiusMeters,
+            false
+          );
+        }
+        setTimeout(() => {
+          if (pickerMapCtrl && pickerMapCtrl.map) pickerMapCtrl.map.invalidateSize();
+        }, 100);
+      }
+
+      function updateRuleCard() {
+        if (!currentSettings) return;
+        document.getElementById("statRule").textContent =
+          `${currentSettings.locationName}（${currentSettings.radiusMeters}米）`;
+      }
+
+      document.getElementById("cfgRadius").addEventListener("input", (e) => {
+        const r = Number(e.target.value);
+        if (pickerMapCtrl && r >= 10) {
+          pickerMapCtrl.setRadius(r);
+        }
+      });
+
+      async function triggerPlaceSearch() {
+        const kw = placeSearchInput.value.trim();
+        if (!kw) return;
+        placeSearchBtn.disabled = true;
+        placeSearchBtn.textContent = "...";
+        searchResultsBox.innerHTML = "";
+        searchResultsBox.classList.add("hidden");
+
+        try {
+          const results = await CheckinGeo.searchPlaces(kw);
+          if (!results || results.length === 0) {
+            searchResultsBox.innerHTML = `<div class="search-result-empty">未找到匹配地点</div>`;
+            searchResultsBox.classList.remove("hidden");
+            return;
+          }
+
+          results.forEach((item) => {
+            const row = document.createElement("div");
+            row.className = "search-result-item";
+            const titleEl = document.createElement("div");
+            titleEl.className = "search-result-title";
+            titleEl.textContent = item.name;
+            const subEl = document.createElement("div");
+            subEl.className = "search-result-sub";
+            subEl.textContent = item.address;
+            row.appendChild(titleEl);
+            row.appendChild(subEl);
+
+            row.addEventListener("click", () => {
+              document.getElementById("cfgLat").value = item.lat;
+              document.getElementById("cfgLng").value = item.lng;
+              const fullLabel =
+                item.address && !item.address.includes(item.name)
+                  ? `${item.address} · ${item.name}`
+                  : item.address || item.name;
+              document.getElementById("cfgLocationName").value = fullLabel;
+              if (pickerMapCtrl) {
+                pickerMapCtrl.setWgsCenter(
+                  item.lat,
+                  item.lng,
+                  Number(document.getElementById("cfgRadius").value) || 200,
+                  true
+                );
+              }
+              searchResultsBox.classList.add("hidden");
+            });
+            searchResultsBox.appendChild(row);
+          });
+          searchResultsBox.classList.remove("hidden");
+        } catch (_) {
+          showToast("搜索繁忙，请直接在地图点击选点");
+        } finally {
+          placeSearchBtn.disabled = false;
+          placeSearchBtn.textContent = "搜索";
+        }
+      }
+
+      placeSearchBtn.addEventListener("click", triggerPlaceSearch);
+      placeSearchInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          triggerPlaceSearch();
+        }
+      });
+
+      document.addEventListener("click", (e) => {
+        if (
+          !searchResultsBox.contains(e.target) &&
+          e.target !== placeSearchInput &&
+          e.target !== placeSearchBtn
+        ) {
+          searchResultsBox.classList.add("hidden");
+        }
+      });
+
+      document.getElementById("useMyLocationBtn").addEventListener("click", async () => {
+        if (!navigator.geolocation) return;
+        const btn = document.getElementById("useMyLocationBtn");
+        const oldText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "精准定位中...";
+        try {
+          const pos = await CheckinGeo.getBestPosition({
+            desiredAccuracy: 35,
+            sampleWindowMs: 3500,
+            maxTimeoutMs: 12000
+          });
+          const wLat = Number(pos.coords.latitude.toFixed(6));
+          const wLng = Number(pos.coords.longitude.toFixed(6));
+          document.getElementById("cfgLat").value = wLat;
+          document.getElementById("cfgLng").value = wLng;
+          if (pickerMapCtrl) {
+            pickerMapCtrl.setWgsCenter(
+              wLat,
+              wLng,
+              Number(document.getElementById("cfgRadius").value) || 200,
+              true
+            );
+          }
+          const addr = await CheckinGeo.reverseGeocode(wLat, wLng);
+          document.getElementById("cfgLocationName").value = addr;
+          showToast(`已定位（误差约 ±${Math.round(pos.coords.accuracy)} 米）`);
+        } catch (_) {
+          showToast("获取位置失败，请检查权限或直接在地图点击选点");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = oldText;
+        }
+      });
+
+      document.getElementById("useMyIpBtn").addEventListener("click", async () => {
+        const btn = document.getElementById("useMyIpBtn");
+        const oldText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "查询中...";
+        const ip = await CheckinDB.fetchPublicIp(4000);
+        btn.disabled = false;
+        btn.textContent = oldText;
+        if (!ip) {
+          showToast("未能获取到公网 IP");
+          return;
+        }
+        const input = document.getElementById("cfgAllowedIps");
+        const existing = input.value
+          .split(/[,，;\s]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (!existing.includes(ip)) existing.push(ip);
+        input.value = existing.join(", ");
+        showToast(`已填入 IP: ${ip}`);
+      });
+
+      document.getElementById("settingsForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById("saveSettingsBtn");
+        btn.disabled = true;
+        btn.textContent = "保存中...";
+        try {
+          currentSettings = await CheckinDB.saveSettings({
+            locationName: document.getElementById("cfgLocationName").value,
+            targetLat: document.getElementById("cfgLat").value,
+            targetLng: document.getElementById("cfgLng").value,
+            radiusMeters: document.getElementById("cfgRadius").value,
+            allowedIps: document.getElementById("cfgAllowedIps").value
+          });
+          updateRuleCard();
+          showToast("设置已保存");
+        } catch (err) {
+          alert(err.message || "保存失败");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "保存设置";
+        }
+      });
+
+      async function reloadRecords() {
+        try {
+          allRecords = await CheckinDB.listRecords();
+          renderRecords();
+          allRecords.forEach(async (r) => {
+            if (!r.user_address && r.lat != null && r.lng != null) {
+              r.user_address = await CheckinGeo.reverseGeocode(r.lat, r.lng);
+              const cell = document.querySelector(`[data-addr-for="${r.id}"]`);
+              if (cell) cell.textContent = r.user_address;
+            }
+          });
+        } catch (err) {
+          alert(err.message || "读取失败");
+          if (!CheckinDB.getAdminSession()) initAuthView();
+        }
+      }
+
+      function getFilteredRecords() {
+        const kw = filterName.value.trim().toLowerCase();
+        const dFrom = filterDateFrom.value;
+        const dTo = filterDateTo.value;
+
+        return allRecords.filter((r) => {
+          const name = String(r.user_name || "").toLowerCase();
+          if (kw && !name.includes(kw)) return false;
+          const dateStr = r.checkin_date || toLocalDateStr(r.created_at);
+          if (dFrom && dateStr < dFrom) return false;
+          if (dTo && dateStr > dTo) return false;
+          return true;
+        });
+      }
+
+      function renderRecords() {
+        const todayStr = toLocalDateStr(new Date().toISOString());
+        const todayList = allRecords.filter(
+          (r) => (r.checkin_date || toLocalDateStr(r.created_at)) === todayStr
+        );
+        const todayUniqueUsers = new Set(todayList.map((r) => r.user_name)).size;
+        document.getElementById("statToday").textContent = `${todayUniqueUsers} 人`;
+
+        const filtered = getFilteredRecords();
+        document.getElementById("statFiltered").textContent = String(filtered.length);
+
+        recordsTbody.innerHTML = "";
+        if (filtered.length === 0) {
+          emptyState.classList.remove("hidden");
+          return;
+        }
+        emptyState.classList.add("hidden");
+
+        filtered.forEach((r, idx) => {
+          const tr = document.createElement("tr");
+          const addrText =
+            r.user_address ||
+            r.location_name ||
+            (r.lat != null && r.lng != null ? "解析中..." : "--");
+
+          tr.innerHTML = `
+            <td>${idx + 1}</td>
+            <td style="font-weight: 600;"></td>
+            <td>${toLocalDateTimeStr(r.created_at)}</td>
+            <td style="max-width: 340px; white-space: normal;"></td>
+            <td></td>
+            <td><button type="button" class="btn btn-danger-outline">删除</button></td>
+          `;
+          tr.children[1].textContent = r.user_name || "--";
+          tr.children[3].textContent = addrText;
+          tr.children[3].setAttribute("data-addr-for", r.id);
+          tr.children[4].textContent = r.device || "--";
+
+          const delBtn = tr.querySelector("button");
+          delBtn.addEventListener("click", async () => {
+            if (!confirm(`确定删除 ${r.user_name} 的记录吗？`)) return;
+            try {
+              await CheckinDB.deleteRecord(r.id);
+              showToast("已删除");
+              await reloadRecords();
+            } catch (err) {
+              alert(err.message || "删除失败");
+            }
+          });
+          recordsTbody.appendChild(tr);
+        });
+      }
+
+      [filterName, filterDateFrom, filterDateTo].forEach((el) =>
+        el.addEventListener("input", renderRecords)
+      );
+
+      document.getElementById("filterTodayBtn").addEventListener("click", () => {
+        const today = toLocalDateStr(new Date().toISOString());
+        filterDateFrom.value = today;
+        filterDateTo.value = today;
+        renderRecords();
+      });
+
+      document.getElementById("filterResetBtn").addEventListener("click", () => {
+        filterName.value = "";
+        filterDateFrom.value = "";
+        filterDateTo.value = "";
+        renderRecords();
+      });
+
+      document.getElementById("refreshBtn").addEventListener("click", async () => {
+        await reloadRecords();
+        showToast("已刷新");
+      });
+
+      document.getElementById("exportExcelBtn").addEventListener("click", () => {
+        const filtered = getFilteredRecords();
+        if (filtered.length === 0) {
+          showToast("暂无可导出记录");
+          return;
+        }
+
+        const columns = [
+          { header: "序号", width: 8 },
+          { header: "姓名", width: 15 },
+          { header: "签到日期", width: 14 },
+          { header: "签到时间", width: 12 },
+          { header: "签到地点", width: 36 },
+          { header: "设备", width: 20 }
+        ];
+
+        const rows = filtered.map((r, i) => [
+          i + 1,
+          r.user_name || "",
+          r.checkin_date || toLocalDateStr(r.created_at),
+          toLocalTimeStr(r.created_at),
+          r.user_address || r.location_name || "",
+          r.device || ""
+        ]);
+
+        const today = toLocalDateStr(new Date().toISOString());
+        ExcelExporter.exportToXlsx({
+          filename: `签到汇总表_${today}.xlsx`,
+          sheetName: "签到记录",
+          columns,
+          rows
+        });
+        showToast(`已导出 ${filtered.length} 条记录`);
+      });
+
+      initAuthView();
+    })();
+  </script>
+</body>
+</html>
