@@ -441,16 +441,16 @@
     setTimeout(() => map.invalidateSize(), 60);
   }
 
-  // ==================== 8. 高精度连续采样择优定位（过滤首次粗略网络缓存定位） ====================
+  // ==================== 8. 手机+电脑全兼容高可用定位（高精度 GPS + 室内基站/Wi-Fi 自动降级兜底） ====================
   function getBestPosition(options) {
     const opts = Object.assign(
-      { desiredAccuracy: 35, sampleWindowMs: 3200, maxTimeoutMs: 12000 },
+      { desiredAccuracy: 40, sampleWindowMs: 2800, maxTimeoutMs: 11000 },
       options || {}
     );
 
     return new Promise((resolve, reject) => {
       if (!navigator.geolocation) {
-        reject({ code: -1, message: "浏览器不支持定位" });
+        reject({ code: -1, message: "当前浏览器不支持定位" });
         return;
       }
 
@@ -459,16 +459,58 @@
       let settled = false;
       let watchId = null;
       let sampleTimer = null;
+      let fallbackTimer = null;
       let hardTimer = null;
 
       function finish(pos, err) {
         if (settled) return;
         settled = true;
-        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+        if (watchId !== null) {
+          try { navigator.geolocation.clearWatch(watchId); } catch (_) {}
+        }
         if (sampleTimer) clearTimeout(sampleTimer);
+        if (fallbackTimer) clearTimeout(fallbackTimer);
         if (hardTimer) clearTimeout(hardTimer);
         if (pos) resolve(pos);
         else reject(err || { code: 3, message: "定位超时" });
+      }
+
+      function onPositionCandidate(pos) {
+        if (!pos || !pos.coords) return;
+        if (!bestPos || pos.coords.accuracy < bestPos.coords.accuracy) {
+          bestPos = pos;
+        }
+        if (pos.coords.accuracy <= opts.desiredAccuracy) {
+          finish(bestPos, null);
+          return;
+        }
+        if (!sampleTimer) {
+          sampleTimer = setTimeout(() => {
+            finish(bestPos, null);
+          }, opts.sampleWindowMs);
+        }
+      }
+
+      // 室内兜底通道：启用 enableHighAccuracy: false（调用手机系统融合 Wi-Fi / 基站定位，解决室内收不到 GPS 卫星导致的超时失败）
+      function triggerLowAccuracyFallback() {
+        if (settled) return;
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (!bestPos || pos.coords.accuracy < bestPos.coords.accuracy) {
+              bestPos = pos;
+            }
+            finish(bestPos, null);
+          },
+          (err) => {
+            lastErr = err;
+            if (bestPos) finish(bestPos, null);
+          },
+          {
+            enableHighAccuracy: false,
+            timeout: 6000,
+            maximumAge: 180000
+          }
+        );
       }
 
       hardTimer = setTimeout(() => {
@@ -476,37 +518,40 @@
         else finish(null, lastErr || { code: 3, message: "定位超时" });
       }, opts.maxTimeoutMs);
 
+      // 如果 3.5 秒内高精度 GPS 还没拿到卫星信号（典型室内场景），自动并行启动系统 Wi-Fi/基站融合定位
+      fallbackTimer = setTimeout(triggerLowAccuracyFallback, 3500);
+
+      // 主通道：优先尝试高精度 GPS（允许 15 秒内的系统新鲜定位缓存，避免安卓室内冷启动卡死）
       watchId = navigator.geolocation.watchPosition(
-        (pos) => {
-          if (!bestPos || pos.coords.accuracy < bestPos.coords.accuracy) {
-            bestPos = pos;
-          }
-          // 如果精度已经达到理想范围（<= 35米，如手机 GPS 锁定），立即返回无需再等
-          if (pos.coords.accuracy <= opts.desiredAccuracy) {
-            finish(bestPos, null);
-            return;
-          }
-          // 首次拿到粗略坐标后，再给设备最多 3.2 秒时间继续收敛更精准的 Wi-Fi/GPS 信号
-          if (!sampleTimer) {
-            sampleTimer = setTimeout(() => {
-              finish(bestPos, null);
-            }, opts.sampleWindowMs);
-          }
-        },
+        onPositionCandidate,
         (err) => {
           lastErr = err;
           if (err && err.code === 1) {
-            // 用户拒绝权限，立即失败无需等待
+            // code 1 = 权限被系统或浏览器明确拒绝，直接结束
             finish(null, err);
+            return;
           }
+          // code 2 / code 3（室内无 GPS 信号），立刻触发系统融合网络定位兜底
+          triggerLowAccuracyFallback();
         },
         {
           enableHighAccuracy: true,
-          timeout: opts.maxTimeoutMs,
-          maximumAge: 0
+          timeout: 6500,
+          maximumAge: 15000
         }
       );
     });
+  }
+
+  function formatGeoErrorMessage(err) {
+    if (!err) return "定位失败，请重试";
+    if (err.code === 1) {
+      return "定位权限被拦截：除网页允许外，请检查手机【系统设置 -> 隐私/应用权限】是否允许该浏览器使用位置，并开启手机 GPS 总开关";
+    }
+    if (err.code === 2 || err.code === 3) {
+      return "室内卫星信号弱或当前浏览器不支持国内网络定位（安卓 Chrome 在国内无法连谷歌定位服务，建议换用【微信】或【手机自带浏览器 / Safari】打开）";
+    }
+    return err.message || "定位失败，请重试";
   }
 
   window.CheckinGeo = {
@@ -516,6 +561,7 @@
     searchPlaces,
     createAdminPickerMap,
     renderCurrentLocationMap,
-    getBestPosition
+    getBestPosition,
+    formatGeoErrorMessage
   };
 })();

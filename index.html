@@ -276,13 +276,13 @@
 
         if (geoError) {
           let title = "无法获取位置";
-          let hint = "请开启设备定位权限";
+          let hint = "请换用微信或系统自带浏览器重试";
           if (geoError.code === 1) {
-            title = "未开启位置权限";
-            hint = "请允许位置权限后重试";
+            title = "定位权限未开启";
+            hint = "请在手机系统设置中允许浏览器访问位置";
           } else if (geoError.code === 3) {
-            title = "定位超时";
-            hint = "信号较弱，请重试";
+            title = "室内定位超时";
+            hint = "建议换用微信或系统自带浏览器打开";
           }
           renderErrorView({
             title,

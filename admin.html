@@ -424,8 +424,8 @@
           const addr = await CheckinGeo.reverseGeocode(wLat, wLng);
           document.getElementById("cfgLocationName").value = addr;
           showToast(`已定位（误差约 ±${Math.round(pos.coords.accuracy)} 米）`);
-        } catch (_) {
-          showToast("获取位置失败，请检查权限或直接在地图点击选点");
+        } catch (err) {
+          alert(CheckinGeo.formatGeoErrorMessage(err));
         } finally {
           btn.disabled = false;
           btn.textContent = oldText;
