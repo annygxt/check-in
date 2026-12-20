@@ -70,7 +70,132 @@ create policy "Allow admin delete records" on public.checkin_records
 -- Idempotent on rerun.
 drop function if exists public.check_user_signed_today(text, date);
 
-create or replace function public.checkin_status()
+-- Device credential is per browser installation. Only the digest is stored.
+create table if not exists public.checkin_device_owners (
+  device_digest text primary key,
+  user_id uuid not null references auth.users(id) on delete cascade
+);
+create table if not exists public.checkin_member_bindings (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  device_digest text references public.checkin_device_owners(device_digest) on delete set null,
+  pending_digest text,
+  pending_until timestamptz,
+  bound_at timestamptz
+);
+create table if not exists public.checkin_device_audit (
+  id bigint generated always as identity primary key,
+  member_id uuid not null,
+  actor_id uuid not null,
+  action text not null check (action = 'reset_device'),
+  created_at timestamptz not null default now()
+);
+alter table public.checkin_device_owners enable row level security;
+alter table public.checkin_member_bindings enable row level security;
+alter table public.checkin_device_audit enable row level security;
+revoke all on public.checkin_device_owners, public.checkin_member_bindings, public.checkin_device_audit
+  from public, anon, authenticated;
+
+create or replace function public.checkin_device_digest(p_token text)
+returns text language sql immutable strict set search_path = '' as $$
+  select case when p_token ~ '^[0-9a-f]{64}$'
+    then encode(sha256(convert_to(p_token, 'UTF8')), 'hex') end;
+$$;
+
+create or replace function public.bind_checkin_device(p_device_token text, p_transfer_code text default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  person uuid := auth.uid();
+  digest text := public.checkin_device_digest(p_device_token);
+  binding public.checkin_member_bindings%rowtype;
+  owner_id uuid;
+  code_digest text;
+begin
+  if person is null or coalesce(auth.jwt()->>'is_anonymous','false') = 'true'
+    or coalesce(auth.jwt()->'app_metadata'->>'is_admin','false') = 'true'
+    or coalesce(auth.jwt()->'app_metadata'->>'checkin_username','') = ''
+    or coalesce(auth.jwt()->'app_metadata'->>'checkin_name','') = ''
+  then raise insufficient_privilege; end if;
+  if digest is null then return jsonb_build_object('status','invalid_device'); end if;
+  insert into public.checkin_member_bindings(user_id) values (person) on conflict do nothing;
+  select * into binding from public.checkin_member_bindings where user_id=person for update;
+  if binding.device_digest = digest then return jsonb_build_object('status','bound'); end if;
+  if binding.device_digest is not null then return jsonb_build_object('status','other_device'); end if;
+  if binding.pending_digest is not null then
+    if binding.pending_until <= now() then return jsonb_build_object('status','transfer_expired'); end if;
+    if p_transfer_code ~ '^[0-9a-f]{32}$' then code_digest := encode(sha256(convert_to(p_transfer_code,'UTF8')),'hex'); end if;
+    if code_digest is distinct from binding.pending_digest then
+      return jsonb_build_object('status','transfer_required');
+    end if;
+  end if;
+  insert into public.checkin_device_owners(device_digest,user_id) values (digest,person) on conflict do nothing;
+  select user_id into owner_id from public.checkin_device_owners where device_digest=digest;
+  if owner_id is distinct from person then return jsonb_build_object('status','device_taken'); end if;
+  update public.checkin_member_bindings set device_digest=digest, pending_digest=null, pending_until=null, bound_at=now()
+    where user_id=person;
+  return jsonb_build_object('status','bound');
+end;
+$$;
+
+create or replace function public.checkin_has_bound_device(p_device_token text)
+returns boolean language plpgsql security definer set search_path = '' as $$
+declare matched uuid;
+begin
+  if auth.uid() is null or coalesce(auth.jwt()->>'is_anonymous','false') = 'true'
+    or coalesce(auth.jwt()->'app_metadata'->>'is_admin','false') = 'true'
+    or coalesce(auth.jwt()->'app_metadata'->>'checkin_username','') = ''
+  then return false; end if;
+  select user_id into matched from public.checkin_member_bindings
+    where user_id=auth.uid() and device_digest=public.checkin_device_digest(p_device_token) for share;
+  return matched is not null;
+end;
+$$;
+
+create or replace function public.admin_checkin_members(p_after uuid default null)
+returns table(id uuid, username text, display_name text, device_state text, bound_at timestamptz)
+language sql security definer stable set search_path = '' as $$
+  select u.id, u.raw_app_meta_data->>'checkin_username', u.raw_app_meta_data->>'checkin_name',
+    case when b.device_digest is not null then 'bound' when b.pending_until > now() then 'pending'
+         when b.pending_until is not null then 'expired' else 'unbound' end, b.bound_at
+  from auth.users u left join public.checkin_member_bindings b on b.user_id=u.id
+  where auth.uid() is not null and auth.jwt()->'app_metadata'->>'is_admin'='true'
+    and coalesce(u.raw_app_meta_data->>'is_admin','false')<>'true'
+    and u.raw_app_meta_data ? 'checkin_username'
+    and exists(select 1 from auth.users actor where actor.id=auth.uid() and actor.raw_app_meta_data->>'is_admin'='true')
+    and (p_after is null or u.id>p_after)
+  order by u.id limit 100;
+$$;
+
+create or replace function public.admin_reset_checkin_device(p_member uuid, p_transfer_code text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare expiry timestamptz := now()+interval '30 minutes';
+begin
+  if auth.uid() is null or (auth.jwt()->'app_metadata'->>'is_admin') is distinct from 'true'
+    or not exists(select 1 from auth.users actor where actor.id=auth.uid() and actor.raw_app_meta_data->>'is_admin'='true')
+  then raise insufficient_privilege; end if;
+  if p_transfer_code is null or p_transfer_code !~ '^[0-9a-f]{32}$'
+     or not exists (select 1 from auth.users where id=p_member and raw_app_meta_data ? 'checkin_username'
+                    and coalesce(raw_app_meta_data->>'is_admin','false')<>'true')
+  then return jsonb_build_object('status','invalid_member'); end if;
+  insert into public.checkin_member_bindings(user_id, pending_digest, pending_until)
+    values (p_member,encode(sha256(convert_to(p_transfer_code,'UTF8')),'hex'),expiry)
+  on conflict (user_id) do update set device_digest=null, bound_at=null,
+    pending_digest=excluded.pending_digest,pending_until=excluded.pending_until;
+  insert into public.checkin_device_audit(member_id,actor_id,action) values(p_member,auth.uid(),'reset_device');
+  return jsonb_build_object('status','pending','expires_at',expiry);
+end;
+$$;
+
+revoke all on function public.checkin_device_digest(text), public.checkin_has_bound_device(text),
+ public.bind_checkin_device(text,text), public.admin_checkin_members(uuid), public.admin_reset_checkin_device(uuid,text)
+ from public, anon, authenticated;
+grant execute on function public.bind_checkin_device(text,text), public.admin_checkin_members(uuid),
+ public.admin_reset_checkin_device(uuid,text) to authenticated;
+
+-- Remove prior APIs that did not validate the device credential.
+drop function if exists public.checkin_status();
+drop function if exists public.submit_checkin(double precision,double precision,double precision,timestamptz);
+
+create or replace function public.checkin_status(p_device_token text)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   caller uuid := auth.uid();
@@ -79,6 +204,7 @@ begin
   if caller is null or coalesce(auth.jwt()->>'is_anonymous','false') = 'true' then
     raise insufficient_privilege;
   end if;
+  if not public.checkin_has_bound_device(p_device_token) then return jsonb_build_object('status','device_required'); end if;
   return jsonb_build_object('already_signed', exists (
     select 1 from public.checkin_records where user_id = caller and checkin_date = today
   ));
@@ -89,7 +215,8 @@ create or replace function public.submit_checkin(
   p_lat double precision,
   p_lng double precision,
   p_accuracy double precision,
-  p_observed_at timestamptz
+  p_observed_at timestamptz,
+  p_device_token text
 )
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
@@ -105,6 +232,7 @@ begin
   if caller is null or coalesce(auth.jwt()->>'is_anonymous','false') = 'true' then
     raise insufficient_privilege;
   end if;
+  if not public.checkin_has_bound_device(p_device_token) then return jsonb_build_object('status','device_required'); end if;
   if exists (select 1 from public.checkin_records where user_id = caller and checkin_date = today) then
     return jsonb_build_object('status', 'already_signed');
   end if;
@@ -142,11 +270,11 @@ begin
 end;
 $$;
 
-revoke all on function public.checkin_status() from public, anon, authenticated;
-revoke all on function public.submit_checkin(double precision, double precision, double precision, timestamptz)
+revoke all on function public.checkin_status(text) from public, anon, authenticated;
+revoke all on function public.submit_checkin(double precision, double precision, double precision, timestamptz, text)
   from public, anon, authenticated;
-grant execute on function public.checkin_status() to authenticated;
-grant execute on function public.submit_checkin(double precision, double precision, double precision, timestamptz)
+grant execute on function public.checkin_status(text) to authenticated;
+grant execute on function public.submit_checkin(double precision, double precision, double precision, timestamptz, text)
   to authenticated;
 
 -- Invoker privileges preserve the same admin row policy as table reads.

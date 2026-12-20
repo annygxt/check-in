@@ -101,6 +101,34 @@
       </form>
     </section>
 
+    <section class="panel" id="memberPanel">
+      <div class="panel-header"><span class="panel-title">成员与换机管理</span>
+        <button type="button" class="btn btn-outline" id="reloadMembers">刷新名单</button></div>
+      <p>成员用用户名和密码登录。只有管理员可解绑；新设备仍需成员密码及一次性换机码。</p>
+      <form id="addMemberForm" class="form-grid">
+        <div class="form-group"><label for="memberUsername">登录用户名</label>
+          <input id="memberUsername" class="input-field" required maxlength="64" autocomplete="off" /></div>
+        <div class="form-group"><label for="memberDisplayName">签到显示姓名</label>
+          <input id="memberDisplayName" class="input-field" required maxlength="60" autocomplete="off" /></div>
+        <div class="form-group"><label for="newMemberPassword">初始密码（至少 12 字符）</label>
+          <input id="newMemberPassword" class="input-field" required type="password" minlength="12" autocomplete="new-password" /></div>
+        <div class="form-group"><button class="btn btn-primary" type="submit">新增成员</button></div>
+      </form>
+      <p id="membersNotice" role="status"></p>
+      <div id="transferSecret" class="hidden"><label for="transferValue">一次性换机码（30 分钟有效）</label>
+        <input id="transferValue" class="input-field" readonly />
+        <button type="button" class="btn btn-outline" id="clearTransfer">隐藏换机码</button></div>
+      <form id="resetPasswordForm" class="hidden" style="margin-block:1rem">
+        <p id="resetPasswordLabel"></p>
+        <label for="replacementPassword">新密码</label>
+        <input id="replacementPassword" class="input-field" type="password" minlength="12" required autocomplete="new-password" />
+        <button class="btn btn-primary" type="submit">确认重置密码</button>
+        <button class="btn btn-outline" type="button" id="cancelPasswordReset">取消</button>
+      </form>
+      <div class="table-wrap"><table><thead><tr><th>用户名</th><th>姓名</th><th>设备状态</th><th>操作</th></tr></thead>
+        <tbody id="memberRows"></tbody></table></div>
+    </section>
+
     <!-- 签到数据列表与导出 Excel -->
     <section class="panel">
       <div class="panel-header">
@@ -143,9 +171,11 @@
 
   <script src="vendor/leaflet.js"></script>
   <script src="js/config.js"></script>
+  <script src="js/identity.js"></script>
   <script src="js/db.js"></script>
   <script src="js/geo.js"></script>
   <script src="js/excel.js"></script>
+  <script src="js/members.js"></script>
   <script src="js/admin.js"></script>
 </body>
 </html>

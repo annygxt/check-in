@@ -16,6 +16,7 @@
   }
   function showLogin(msg = "") {
     lifecycle++;
+    CheckinMembers.clear();
     request?.abort();
     clearTimeout(filterTimer);
     records = [];
@@ -130,7 +131,7 @@
     lifecycle++;
     $("loginShell").classList.add("hidden");
     $("dashboardShell").classList.remove("hidden");
-    return Promise.all([loadSettings(),loadRecords(),loadToday()]);
+    return Promise.all([loadSettings(),loadRecords(),loadToday(),CheckinMembers.load()]);
   }
   $("loginForm").addEventListener("submit",async e => {
     e.preventDefault();

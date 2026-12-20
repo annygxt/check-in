@@ -1,0 +1,5 @@
+project_id = "checkin"
+[functions.checkin-members]
+# The handler verifies the bearer token via Supabase Auth on every operation.
+# Disable the legacy gateway verifier to support the current signing-key format.
+verify_jwt = false

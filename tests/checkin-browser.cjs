@@ -38,7 +38,9 @@ test("Chromium: user signs in, checks in, retries safely; admin can export",asyn
    const body=route.request().postDataJSON();
    const send=json=>route.fulfill({status:200,json,headers});
    if(url.pathname==="/auth/v1/token") return send({access_token:"dev-token",expires_in:3600,
-      user:{app_metadata:body.email.startsWith("admin")?{is_admin:true}:{checkin_name:"示例甲"}}});
+      user:{app_metadata:body.email.startsWith("admin")?{is_admin:true}:{checkin_name:"示例甲",checkin_username:"示例甲"}}});
+   if(url.pathname.endsWith("/bind_checkin_device")) return send({status:"bound"});
+   if(url.pathname.endsWith("/admin_checkin_members")) return send([]);
    if(url.pathname.endsWith("/checkin_status")) return send({already_signed:signed});
    if(url.pathname.endsWith("/submit_checkin")) {calls++; signed=true;return send({status:"signed",...record});}
    if(url.pathname.endsWith("/admin_checkin_page")) return send(body.p_before_id?[]:[record]);
@@ -49,7 +51,7 @@ test("Chromium: user signs in, checks in, retries safely; admin can export",asyn
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
   await page.goto(host+"/index.html");
-  await page.getByLabel("邮箱",{exact:true}).fill("member@example.invalid");
+  await page.getByLabel("用户名",{exact:true}).fill("示例甲");
   await page.getByLabel("密码",{exact:true}).fill("fictional-password");
   await page.getByRole("button",{name:"登录并签到"}).click();
   await page.getByRole("heading",{name:"签到成功"}).waitFor({timeout:5000});

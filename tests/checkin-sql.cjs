@@ -7,6 +7,7 @@ const path=require("node:path");
 const {PGlite}=require("@electric-sql/pglite");
 const sql=fs.readFileSync(path.join(__dirname,"..","supabase_init.sql"),"utf8");
 const a="00000000-0000-4000-8000-000000000001";
+const admin="00000000-0000-4000-8000-000000000003";
 const b="00000000-0000-4000-8000-000000000002";
 test("migration, least privilege, location validation, identity and admin report",async()=>{
  const db=new PGlite();
@@ -14,20 +15,23 @@ test("migration, least privilege, location validation, identity and admin report
   await db.exec(`
     create role anon; create role authenticated;
     create schema auth;
+    create table auth.users(id uuid primary key, raw_app_meta_data jsonb);
     create function auth.jwt() returns jsonb language sql stable as
     'select coalesce(nullif(current_setting(''request.jwt.claims'',true),''''),''{}'')::jsonb';
     create function auth.uid() returns uuid language sql stable as
     'select (auth.jwt()->>''sub'')::uuid';
     grant usage on schema auth to anon, authenticated;
   `);
+  await db.query("insert into auth.users values($1,$2),($3,$4),($5,$6)",
+    [a,{checkin_username:"member_a",checkin_name:"示例同名"},b,{checkin_username:"member_b",checkin_name:"示例同名"},admin,{is_admin:true}]);
   await db.exec(sql);
   await db.exec("insert into public.checkin_records(user_name,checkin_date) values ('旧记录', '2026-01-01')");
   await db.exec(sql);
   const one=async(q,p=[]) => (await db.query(q,p)).rows[0];
   assert.equal((await one("select count(*)::int as n from public.checkin_records where user_id is null")).n,1);
   const rights=await one(`select
-    has_function_privilege('anon','public.checkin_status()','execute') as status,
-    has_function_privilege('anon','public.submit_checkin(double precision,double precision,double precision,timestamptz)','execute') as submit,
+    has_function_privilege('anon','public.checkin_status(text)','execute') as status,
+    has_function_privilege('anon','public.submit_checkin(double precision,double precision,double precision,timestamptz,text)','execute') as submit,
     has_table_privilege('anon','public.checkin_records','insert') as anon_write,
     has_table_privilege('authenticated','public.checkin_records','insert') as member_write,
     has_table_privilege('anon','public.checkin_settings','select') as settings`);
@@ -36,15 +40,22 @@ test("migration, least privilege, location validation, identity and admin report
     await db.exec("set role authenticated");
     await db.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:id,app_metadata:meta})]);
   };
+  const firstDevice="a".repeat(64), secondDevice="b".repeat(64), newDevice="c".repeat(64), code="d".repeat(32);
+  let device=firstDevice;
+  const bind=async(token=firstDevice, transfer=null)=>
+    (await one("select public.bind_checkin_device($1,$2) as outcome",[token,transfer])).outcome;
   const submit=async(lat=0,lng=0,accuracy=10)=> (await one(
-    "select public.submit_checkin($1,$2,$3,now()) as outcome",[lat,lng,accuracy])).outcome;
-  const status=async()=> (await one("select public.checkin_status() as outcome")).outcome;
-  await identity(a,{checkin_name:"示例同名"});
+    "select public.submit_checkin($1,$2,$3,now(),$4) as outcome",[lat,lng,accuracy,device])).outcome;
+  const status=async()=> (await one("select public.checkin_status($1) as outcome",[device])).outcome;
+  await identity(a,{checkin_name:"示例同名",checkin_username:"member_a"});
+  assert.deepEqual(await status(),{status:"device_required"});
+  assert.deepEqual(await bind(),{status:"bound"});
+  assert.deepEqual(await bind(secondDevice),{status:"other_device"});
   assert.deepEqual(await status(),{already_signed:false});
   assert.deepEqual(await submit(),{status:"not_configured"});
-  await identity(a,{is_admin:true,checkin_name:"示例同名"});
+  await identity(admin,{is_admin:true});
   await db.exec("insert into public.checkin_settings (id,location_name,target_lat,target_lng,radius_meters,confirmed) values (1,'虚构签到点',0,0,100,true)");
-  await identity(a,{checkin_name:"示例同名"});
+  await identity(a,{checkin_name:"示例同名",checkin_username:"member_a"});
   assert.equal((await submit(0.003)).status,"outside");
   assert.equal((await submit(0.00085)).status,"position_uncertain");
   assert.equal((await submit(0,0,101)).status,"position_uncertain");
@@ -53,11 +64,14 @@ test("migration, least privilege, location validation, identity and admin report
   assert.equal(signed.location_name,"虚构签到点");
   assert.deepEqual(await status(),{already_signed:true});
   assert.deepEqual(await submit(),{status:"already_signed"});
-  await identity(b,{checkin_name:"示例同名"});
+  await identity(b,{checkin_name:"示例同名",checkin_username:"member_b"});
+  assert.deepEqual(await bind(),{status:"device_taken"});
+  assert.deepEqual(await bind(secondDevice),{status:"bound"});
+  device=secondDevice;
   assert.deepEqual(await status(),{already_signed:false});
   assert.equal((await submit()).status,"signed");
   assert.equal((await one("select count(*)::int as n from public.admin_checkin_page(null,null,null,null,null,null,200)")).n,0);
-  await identity(a,{is_admin:true});
+  await identity(admin,{is_admin:true});
   const page=(await db.query("select id, checkin_date::text, created_at::text from public.admin_checkin_page(null,null,'示例',null,null,null,1)")).rows;
   assert.equal(page.length,1);
   const next=(await db.query("select * from public.admin_checkin_page(null,null,'示例',$1,$2,$3,1)",
@@ -65,5 +79,16 @@ test("migration, least privilege, location validation, identity and admin report
   assert.equal(next.length,1);
   assert.notEqual(next[0].id,page[0].id);
   assert.equal((await one("select count(*)::int as n from public.checkin_records where user_id is not null and lat is null and lng is null and user_address=''")).n,2);
+  const roster=await db.query("select * from public.admin_checkin_members()");
+  assert.equal(roster.rows.length,2);
+  assert.equal((await one("select public.admin_reset_checkin_device($1,$2) as outcome",[a,code])).outcome.status,"pending");
+  await identity(a,{checkin_name:"示例同名",checkin_username:"member_a"});
+  device=firstDevice;
+  assert.deepEqual(await submit(),{status:"device_required"});
+  assert.deepEqual(await bind(newDevice),{status:"transfer_required"});
+  assert.deepEqual(await bind(newDevice,code),{status:"bound"});
+  assert.deepEqual(await bind(firstDevice,code),{status:"other_device"});
+  device=newDevice;
+  assert.deepEqual(await submit(),{status:"already_signed"});
  } finally { await db.close(); }
 });

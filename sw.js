@@ -1,7 +1,7 @@
 const PREFIX = "checkin-static-" + self.registration.scope + "-";
-const CACHE = PREFIX + "v1";
+const CACHE = PREFIX + "v2";
 const ASSETS = new Set([
-  "index.html", "css/style.css", "js/db.js", "js/geo.js", "js/checkin.js",
+  "index.html", "css/style.css", "js/identity.js", "js/db.js", "js/geo.js", "js/checkin.js",
   "manifest.json", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png"
 ].map(path => new URL(path,self.registration.scope).href));
 

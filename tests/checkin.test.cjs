@@ -9,8 +9,10 @@ function db(fetch) {
   const context = {
     window:{APP_CONFIG:{SUPABASE_URL:"https://staging.example.invalid",SUPABASE_ANON_KEY:"fake-publishable"}},
     sessionStorage:{getItem:k=>map.get(k),setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)},
-    fetch, AbortController, setTimeout, clearTimeout
+    localStorage:{getItem:k=>map.get(k),setItem:(k,v)=>map.set(k,v)},
+    fetch, AbortController, setTimeout, clearTimeout, TextEncoder, crypto
   };
+  vm.runInNewContext(read("js/identity.js"),context);
   vm.runInNewContext(read("js/db.js"),context);
   return context.window.CheckinDB;
 }
@@ -18,11 +20,11 @@ const reply = (data, status=200) => ({ok:status<300,status,text:async()=>JSON.st
 function auth(meta) {
   return reply({access_token:"test-user-token",expires_in:3600,user:{app_metadata:meta}});
 }
-test("production build pins the live project and uses a publishable key", () => {
+test("development build is disconnected", () => {
   const window = {};
   vm.runInNewContext(read("js/config.js"), {window});
-  assert.equal(window.APP_CONFIG.SUPABASE_URL,"https://jgbibqsauduljgjibwuj.supabase.co");
-  assert.match(window.APP_CONFIG.SUPABASE_ANON_KEY,/^sb_publishable_[\w-]+$/);
+  assert.equal(window.APP_CONFIG.SUPABASE_URL,"");
+  assert.equal(window.APP_CONFIG.SUPABASE_ANON_KEY,"");
 });
 test("business date follows Beijing midnight", () => {
   const d=db(()=>{throw Error("unexpected request");});
@@ -35,16 +37,37 @@ test("sign-in and submit use the correct authentication and only the position sa
     if(url.includes("/auth/")) {
       assert.equal(opts.headers.apikey,"fake-publishable");
       assert.equal(opts.headers.Authorization,undefined);
-      return auth({checkin_name:"示例用户"});
+      return auth({checkin_name:"示例用户",checkin_username:"示例用户"});
     }
     assert.match(url,/rpc\/submit_checkin$/); sent=opts;
     return reply({status:"signed",location_name:"测试签到点"});
   });
-  await d.userLogin("x@example.invalid","test-password");
+  await d.userLogin("示例用户","test-password");
   const result=await d.submit({timestamp:1,coords:{latitude:35,longitude:135,accuracy:20}});
   assert.equal(result.status,"signed");
   assert.equal(sent.headers.Authorization,"Bearer test-user-token");
-  assert.deepEqual(Object.keys(JSON.parse(sent.body)).sort(),["p_accuracy","p_lat","p_lng","p_observed_at"]);
+  assert.deepEqual(Object.keys(JSON.parse(sent.body)).sort(),["p_accuracy","p_device_token","p_lat","p_lng","p_observed_at"]);
+});
+test("member username stays locked after logout and transfer codes are only sent to binding RPC", async () => {
+  let bindCalls = 0;
+  const d=db(async (url,opts)=>{
+    const body=JSON.parse(opts.body);
+    if(url.includes("/auth/")) {
+      assert.match(body.email,/^u-[0-9a-f]{56}@checkin\.example\.com$/);
+      return auth({checkin_username:"测试甲",checkin_name:"测试甲"});
+    }
+    assert.match(url,/bind_checkin_device$/);
+    assert.match(body.p_device_token,/^[0-9a-f]{64}$/);
+    bindCalls++;
+    if (bindCalls===1) { assert.equal(body.p_transfer_code,null);return reply({status:"transfer_required"}); }
+    assert.equal(body.p_transfer_code,"f".repeat(32));return reply({status:"bound"});
+  });
+  await d.userLogin("测试甲","test-password");
+  assert.equal((await d.bindDevice()).status,"transfer_required");
+  assert.equal((await d.bindDevice("f".repeat(32))).status,"bound");
+  d.userLogout();
+  assert.equal(d.boundUsername(),"测试甲");
+  await assert.rejects(d.userLogin("测试乙","different-password"),/已绑定/);
 });
 test("non-admin cannot enter the admin dashboard", async () => {
   const d=db(async()=>auth({checkin_name:"示例用户"}));

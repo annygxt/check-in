@@ -4,6 +4,8 @@
   const base = String(config.SUPABASE_URL || "").replace(/\/+$/, "");
   const apiKey = config.SUPABASE_ANON_KEY;
   const storage = { user: "checkin_user_session_v2", admin: "checkin_admin_session_v2" };
+  const identity = () => window.CheckinIdentity;
+  const deviceKey = "checkin_installation_v3";
   const zone = "Asia/Shanghai";
   const dayFormat = new Intl.DateTimeFormat("en-CA", {
     timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit"
@@ -45,9 +47,11 @@
         signal: controller.signal, cache: "no-store"
       });
       if (!res.ok) {
+        let detail;
+        if (path === "/functions/v1/checkin-members") detail = (await res.json().catch(()=>null))?.message;
         if (res.status === 401 && kind) logout(kind);
-        throw Object.assign(new Error(res.status === 401 ? "登录无效或已过期" :
-          res.status === 403 ? "没有执行此操作的权限" : "请求失败，请稍后重试"), {status: res.status});
+        throw Object.assign(new Error(detail || (res.status === 401 ? "登录无效或已过期" :
+          res.status === 403 ? "没有执行此操作的权限" : "请求失败，请稍后重试")), {status: res.status});
       }
       if (res.status === 204) return null;
       const raw = await res.text();
@@ -63,21 +67,78 @@
     });
     if (!data?.access_token) throw new Error("登录失败");
     const meta = data.user?.app_metadata || {};
+    const username = typeof meta.checkin_username === "string" ? meta.checkin_username : "";
     const name = typeof meta.checkin_name === "string" ? meta.checkin_name.trim().slice(0, 80) : "";
     if (kind === "admin" && meta.is_admin !== true) throw new Error("该账号没有管理员权限");
-    if (kind === "user" && (data.user?.is_anonymous || !name)) throw new Error("该账号尚未加入签到名单");
+    if (kind === "user" && (data.user?.is_anonymous || meta.is_admin === true || !name || !username)) throw new Error("该账号尚未加入签到名单");
     const session = {
-      email: data.user?.email || email.trim(), name,
+      email: kind === "admin" ? (data.user?.email || email.trim()) : undefined, name, username,
       accessToken: data.access_token,
       expiresAt: Date.now() + Math.max(0, Number(data.expires_in || 3600) - 30) * 1000
     };
     sessionStorage.setItem(storage[kind], JSON.stringify(session));
     return session;
   }
+  function installation() {
+    let value;
+    try { value = JSON.parse(localStorage.getItem(deviceKey) || "null"); }
+    catch (_) { throw new Error("无法保存设备绑定，请使用普通浏览窗口"); }
+    if (value && /^[a-f0-9]{64}$/.test(value.token)) return value;
+    value = {token:identity().randomHex(),username:""};
+    localStorage.setItem(deviceKey,JSON.stringify(value));
+    return value;
+  }
+  async function userLogin(input, password) {
+    const username = identity().normalizeCheckinUsername(input);
+    const device = installation();
+    if (device.username && device.username !== username) {
+      throw new Error("这个浏览器已绑定其他成员，请联系管理员");
+    }
+    return login("user",await identity().checkinAlias(username),password);
+  }
+  async function bindDevice(transferCode) {
+    const d = installation(), session = getSession("user");
+    if (!session?.username) throw Object.assign(new Error("请重新登录"),{status:401});
+    if (d.username && d.username !== session.username) return {status:"device_taken"};
+    const result = await request("/rest/v1/rpc/bind_checkin_device",{kind:"user",method:"POST",
+      body:{p_device_token:d.token,p_transfer_code:transferCode || null}});
+    if (result?.status === "bound" && d.username !== session.username) {
+      // Write only after the server has accepted the binding.
+      const next = installation();
+      if (next.token !== d.token || (next.username && next.username !== session.username)) {
+        throw new Error("设备状态已变更，请重新登录");
+      }
+      localStorage.setItem(deviceKey,JSON.stringify({token:d.token,username:session.username}));
+    }
+    return result;
+  }
+  async function listMembers() {
+    const members = [];
+    let after = null;
+    while (true) {
+      const rows = await request("/rest/v1/rpc/admin_checkin_members",{kind:"admin",method:"POST",body:{p_after:after}});
+      if (!Array.isArray(rows)) throw new Error("成员名单格式无效");
+      if (!rows.length) return members;
+      const next=rows[rows.length-1]?.id;
+      if (!next || next === after) throw new Error("成员名单游标无效");
+      members.push(...rows);
+      after=next;
+    }
+  }
+  async function resetDevice(memberId) {
+    const code=identity().randomHex(16);
+    const response=await request("/rest/v1/rpc/admin_reset_checkin_device",{
+      kind:"admin",method:"POST",body:{p_member:memberId,p_transfer_code:code}
+    });
+    if (response?.status !== "pending") throw new Error("未能解绑此成员");
+    return {code,expiresAt:response.expires_at};
+  }
+  const memberAction = body => request("/functions/v1/checkin-members",{kind:"admin",method:"POST",body});
   const submit = pos => request("/rest/v1/rpc/submit_checkin", {
     kind: "user", method: "POST", body: {
       p_lat: pos.coords.latitude, p_lng: pos.coords.longitude,
-      p_accuracy: pos.coords.accuracy, p_observed_at: new Date(pos.timestamp).toISOString()
+      p_accuracy: pos.coords.accuracy, p_observed_at: new Date(pos.timestamp).toISOString(),
+      p_device_token: installation().token
     }
   });
   function normalizeSettings(fields) {
@@ -140,9 +201,9 @@
   }
   window.CheckinDB = {
     isCloudMode, getLocalDateKey, getSettings, saveSettings, listRecords, deleteRecord,
-    userLogin: (e,p) => login("user",e,p), adminLogin: (e,p) => login("admin",e,p),
+    userLogin, bindDevice, boundUsername: () => installation().username, listMembers, resetDevice, memberAction, adminLogin: (e,p) => login("admin",e,p),
     getUserSession: () => getSession("user"), getAdminSession: () => getSession("admin"),
     userLogout: () => logout("user"), adminLogout: () => logout("admin"), submit,
-    checkStatus: () => request("/rest/v1/rpc/checkin_status",{kind:"user",method:"POST",body:{}})
+    checkStatus: () => request("/rest/v1/rpc/checkin_status",{kind:"user",method:"POST",body:{p_device_token:installation().token}})
   };
 })();

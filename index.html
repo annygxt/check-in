@@ -39,16 +39,25 @@
         </div>
         <h1 class="status-title">登录签到</h1>
         <form id="nameForm">
-          <label for="userEmail">邮箱</label>
-          <input type="email" id="userEmail" class="input-field" autocomplete="username" required />
+          <label for="userName">用户名</label>
+          <input type="text" id="userName" class="input-field" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required />
           <label for="userPassword">密码</label>
           <input type="password" id="userPassword" class="input-field" autocomplete="current-password" required />
           <p id="loginNotice" role="status"></p>
-          <p>签到需要浏览器定位；不会保存个人坐标、地址或设备信息。</p>
+          <p>首次登录会绑定当前浏览器。换机、换浏览器或清除站点数据后，请找管理员解绑。</p><p>签到需要定位；不会保存个人坐标或详细地址。</p>
           <button type="submit" id="loginSubmitBtn" class="btn btn-primary btn-block">登录并签到</button>
         </form>
       </div>
 
+      <section id="transferView" class="hidden">
+        <h1 class="status-title">绑定新手机</h1>
+        <p id="transferNotice" role="status">请输入管理员给你的一次性换机码。</p>
+        <form id="transferForm">
+          <label for="transferCode">换机码</label>
+          <input id="transferCode" class="input-field" spellcheck="false" autocapitalize="none" autocomplete="off" required maxlength="32" />
+          <button type="submit" class="btn btn-primary btn-block">绑定并签到</button>
+        </form>
+      </section>
       <!-- 视图 2：定位中 -->
       <div id="locatingView" class="hidden">
         <div class="status-icon-wrap icon-locating">
@@ -109,10 +118,13 @@
           重新签到
         </button>
       </div>
+      <p><button type="button" id="installAppBtn" class="link-btn">添加到手机桌面</button></p>
+      <p id="installTip" class="hidden" role="status">安卓浏览器菜单中选「安装应用」或「添加到主屏幕」；iPhone 用 Safari 的分享菜单选「添加到主屏幕」。安装后请从桌面图标完成首次绑定。</p>
     </section>
   </main>
 
   <script src="js/config.js"></script>
+  <script src="js/identity.js"></script>
   <script src="js/db.js"></script>
   <script src="js/geo.js"></script>
   <script src="js/checkin.js"></script>

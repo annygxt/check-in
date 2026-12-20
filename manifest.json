@@ -2,6 +2,7 @@
   "name": "一键定位签到",
   "short_name": "一键签到",
   "description": "点开即自动定位校验范围，范围内自动完成签到",
+  "id": "./index.html",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
