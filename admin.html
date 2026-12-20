@@ -125,6 +125,21 @@
         <button class="btn btn-primary" type="submit">确认重置密码</button>
         <button class="btn btn-outline" type="button" id="cancelPasswordReset">取消</button>
       </form>
+      <details id="manualCheckinPanel" class="form-group" style="margin-block:1rem">
+        <summary>管理员补签</summary>
+        <form id="manualCheckinForm" class="form-grid" style="margin-top:1rem">
+          <div class="form-group"><label for="manualMember">漏签成员</label>
+            <select id="manualMember" class="input-field" required disabled>
+              <option value="">请选择成员</option>
+            </select></div>
+          <div class="form-group"><label for="manualDate">补签日期（北京时间）</label>
+            <input type="date" id="manualDate" class="input-field" required /></div>
+          <div class="form-group"><label for="manualReason">补签原因</label>
+            <input id="manualReason" class="input-field" minlength="3" maxlength="200" placeholder="例如：现场已核实出勤，手机故障" required /></div>
+          <div class="form-group"><button class="btn btn-primary" id="submitManualCheckin" type="submit" disabled>确认补签</button></div>
+        </form>
+        <p id="manualCheckinNotice" role="status"></p>
+      </details>
       <div class="table-wrap"><table><thead><tr><th>用户名</th><th>姓名</th><th>设备状态</th><th>操作</th></tr></thead>
         <tbody id="memberRows"></tbody></table></div>
     </section>
@@ -153,8 +168,9 @@
             <tr>
               <th>序号</th>
               <th>姓名</th>
-              <th>签到时间</th>
+              <th>考勤日期／记录时间</th>
               <th>签到位置</th>
+              <th>方式／备注</th>
               <th>操作</th>
             </tr>
           </thead>

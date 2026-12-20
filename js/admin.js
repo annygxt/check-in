@@ -80,8 +80,10 @@
     const start = page * perPage;
     records.slice(start,start+perPage).forEach((r,i) => {
       const tr = document.createElement("tr");
-      cells(tr,[start+i+1,r.user_name || "—",(r.checkin_date || dateKey(r.created_at)) + " " + time(r.created_at),
-        r.location_name || "—"]);
+      const manual=r.verify_method==="管理员补签", day=r.checkin_date || dateKey(r.created_at);
+      const stamp=manual ? day+"（补签于 "+dateKey(r.created_at)+" "+time(r.created_at)+"）" : day+" "+time(r.created_at);
+      cells(tr,[start+i+1,r.user_name || "—",stamp,
+        r.location_name || "—",manual ? "管理员补签："+r.adjustment_reason : (r.verify_method || "—")]);
       const td = document.createElement("td"), button = document.createElement("button");
       button.type = "button"; button.textContent = "删除"; button.className = "btn btn-danger-outline";
       button.addEventListener("click",async () => {
@@ -181,12 +183,18 @@
   $("prevRecordsBtn").addEventListener("click",() => {page--;paint();});
   $("nextRecordsBtn").addEventListener("click",() => {page++;paint();});
   $("refreshBtn").addEventListener("click",() => {clearTimeout(filterTimer);return Promise.all([loadSettings(),loadRecords(),loadToday()]);});
+  window.addEventListener("checkin:adjusted", e => {
+    clearTimeout(filterTimer);
+    $("filterDateFrom").value=$("filterDateTo").value=e.detail.date;
+    $("filterName").value="";
+    Promise.all([loadRecords(),loadToday()]);
+  });
   $("exportExcelBtn").addEventListener("click",() => {
     if (!ready || !records.length) return;
-    const columns = ["序号","姓名","签到日期（北京）","签到时间（北京）","签到地点"].map((header,i) => ({header,width:[8,22,22,22,36][i]}));
+    const columns = ["序号","姓名","考勤日期（北京）","实际记录时间（北京）","签到地点","方式","补签原因"].map((header,i) => ({header,width:[8,22,22,28,36,18,42][i]}));
     ExcelExporter.exportToXlsx({filename:"签到汇总_"+dateKey()+".xlsx",sheetName:"签到记录",columns,
       rows:records.map((r,i) => [i+1,r.user_name || "",r.checkin_date || dateKey(r.created_at),
-        time(r.created_at),r.location_name || ""])});
+        dateKey(r.created_at)+" "+time(r.created_at),r.location_name || "",r.verify_method || "",r.adjustment_reason || ""])});
   });
   if (CheckinDB.getAdminSession()) dashboard();
   else showLogin(CheckinDB.isCloudMode() ? "" : "管理服务尚未配置");

@@ -278,14 +278,71 @@ grant execute on function public.submit_checkin(double precision, double precisi
   to authenticated;
 
 -- Invoker privileges preserve the same admin row policy as table reads.
+-- Manual attendance corrections are kept separate from location-verified attendance.
+alter table public.checkin_records add column if not exists adjustment_reason text not null default '';
+create table if not exists public.checkin_manual_audit (
+  id bigint generated always as identity primary key,
+  record_id uuid not null unique,
+  member_id uuid not null,
+  actor_id uuid not null,
+  checkin_date date not null,
+  reason text not null,
+  created_at timestamptz not null default now()
+);
+alter table public.checkin_manual_audit enable row level security;
+-- No direct role privileges. Corrections and audit entries are created together by the RPC.
+-- The audit entry deliberately survives a later delete of the displayed attendance record.
+revoke all on public.checkin_manual_audit from public, anon, authenticated;
+
+create or replace function public.admin_manual_checkin(p_member uuid, p_day date, p_reason text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  actor uuid := auth.uid();
+  today date := (now() at time zone 'Asia/Shanghai')::date;
+  note text := regexp_replace(coalesce(p_reason,''), '^[[:space:]]+|[[:space:]]+$', '', 'g');
+  member_name text;
+  member_record uuid;
+begin
+  if actor is null or coalesce(auth.jwt()->>'is_anonymous','false') = 'true'
+    or (auth.jwt()->'app_metadata'->>'is_admin') is distinct from 'true'
+    or not exists (select 1 from auth.users a where a.id=actor and a.raw_app_meta_data->>'is_admin'='true')
+  then raise insufficient_privilege; end if;
+  if p_day is null or not isfinite(p_day) or p_day > today
+  then return jsonb_build_object('status','invalid_date'); end if;
+  if char_length(note) not between 3 and 200 or note ~ '[[:cntrl:]]'
+  then return jsonb_build_object('status','invalid_reason'); end if;
+  select btrim(u.raw_app_meta_data->>'checkin_name') into member_name
+    from auth.users u where u.id=p_member
+      and coalesce(u.raw_app_meta_data->>'is_admin','false')<>'true'
+      and length(btrim(coalesce(u.raw_app_meta_data->>'checkin_username','')))>0
+      and length(btrim(coalesce(u.raw_app_meta_data->>'checkin_name','')))>0
+    for share;
+  if not found then return jsonb_build_object('status','invalid_member'); end if;
+  -- Do not infer that a historical same-name row belongs to this member.
+  if exists (select 1 from public.checkin_records where checkin_date=p_day and user_id is null
+             and lower(btrim(user_name))=lower(member_name))
+  then return jsonb_build_object('status','legacy_review'); end if;
+  insert into public.checkin_records(user_id,user_name,checkin_date,verify_method,adjustment_reason)
+    values(p_member,member_name,p_day,'管理员补签',note)
+    on conflict (user_id,checkin_date) do nothing returning id into member_record;
+  if member_record is null then return jsonb_build_object('status','already_signed'); end if;
+  insert into public.checkin_manual_audit(record_id,member_id,actor_id,checkin_date,reason)
+    values(member_record,p_member,actor,p_day,note);
+  return jsonb_build_object('status','added');
+end;
+$$;
+revoke all on function public.admin_manual_checkin(uuid,date,text) from public, anon, authenticated;
+grant execute on function public.admin_manual_checkin(uuid,date,text) to authenticated;
+
+drop function if exists public.admin_checkin_page(date,date,text,date,timestamptz,uuid,int);
 create or replace function public.admin_checkin_page(
   p_from date, p_to date, p_name text, p_before_date date,
   p_before_time timestamptz, p_before_id uuid, p_limit int
 )
 returns table(id uuid, user_name text, checkin_date date, created_at timestamptz,
-  location_name text)
+  location_name text, verify_method text, adjustment_reason text)
 language sql stable security invoker set search_path = '' as $$
-  select r.id, r.user_name, r.checkin_date, r.created_at, r.location_name
+  select r.id, r.user_name, r.checkin_date, r.created_at, r.location_name, r.verify_method, r.adjustment_reason
   from public.checkin_records r
   where (auth.jwt()->'app_metadata'->>'is_admin') = 'true'
     and (p_from is null or r.checkin_date >= p_from)

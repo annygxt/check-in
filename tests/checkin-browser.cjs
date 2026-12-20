@@ -23,7 +23,7 @@ test("Chromium: user signs in, checks in, retries safely; admin can export",asyn
  try {
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||"/usr/bin/chromium",headless:true});
   const ctx=await browser.newContext({acceptDownloads:true,serviceWorkers:"block",geolocation:{latitude:35,longitude:135,accuracy:8},permissions:["geolocation"]});
-  let signed=false,calls=0;
+  let signed=false,calls=0,manual=null;
   const record={id:"00000000-0000-4000-8000-000000000001",user_name:"示例甲",location_name:"测试门厅",created_at:"2026-12-20T07:34:00.000Z",checkin_date:"2026-12-20"};
   await ctx.route("**/*",async route=>{
    const url=new URL(route.request().url());
@@ -40,10 +40,18 @@ test("Chromium: user signs in, checks in, retries safely; admin can export",asyn
    if(url.pathname==="/auth/v1/token") return send({access_token:"dev-token",expires_in:3600,
       user:{app_metadata:body.email.startsWith("admin")?{is_admin:true}:{checkin_name:"示例甲",checkin_username:"示例甲"}}});
    if(url.pathname.endsWith("/bind_checkin_device")) return send({status:"bound"});
-   if(url.pathname.endsWith("/admin_checkin_members")) return send([]);
+   if(url.pathname.endsWith("/admin_checkin_members")) return send(body.p_after?[]:[
+      {id:"00000000-0000-4000-8000-000000000002",username:"漏签乙",display_name:"测试乙",device_state:"unbound"}
+   ]);
+   if(url.pathname.endsWith("/admin_manual_checkin")) {
+     assert.deepEqual(body,{p_member:"00000000-0000-4000-8000-000000000002",
+       p_day:"2026-01-02",p_reason:"已核实出勤"});
+     manual={id:body.p_member,user_name:"测试乙",checkin_date:body.p_day,created_at:"2026-12-20T08:00:00Z",verify_method:"管理员补签",adjustment_reason:body.p_reason};
+     return send({status:"added"});
+   }
    if(url.pathname.endsWith("/checkin_status")) return send({already_signed:signed});
    if(url.pathname.endsWith("/submit_checkin")) {calls++; signed=true;return send({status:"signed",...record});}
-   if(url.pathname.endsWith("/admin_checkin_page")) return send(body.p_before_id?[]:[record]);
+   if(url.pathname.endsWith("/admin_checkin_page")) return send(body.p_before_id?[]:body.p_from==="2026-01-02"?(manual?[manual]:[]):[record]);
    if(url.pathname.endsWith("/checkin_settings")) return send([{location_name:"测试门厅",target_lat:35,target_lng:135,radius_meters:100,confirmed:true}]);
    return route.fulfill({status:404,body:"Unexpected mock route"});
   });
@@ -64,8 +72,19 @@ test("Chromium: user signs in, checks in, retries safely; admin can export",asyn
   await page.locator("#adminPassword").fill("fictional-password");
   await page.getByRole("button",{name:"登录",exact:true}).click();
   await page.getByText("示例甲",{exact:true}).waitFor({timeout:5000});
+  await page.getByText("管理员补签",{exact:true}).click();
+  await page.getByLabel("漏签成员").selectOption({label:"测试乙（漏签乙）"});
+  await page.getByLabel("补签日期（北京时间）").fill("2026-01-02");
+  await page.getByLabel("补签原因",{exact:true}).fill("已核实出勤");
+  page.once("dialog",d=>d.accept());
+  await page.getByRole("button",{name:"确认补签"}).click();
+  await page.getByText("测试乙：2026-01-02 已补签。").waitFor({timeout:5000});
+  await page.getByText("管理员补签：已核实出勤",{exact:true}).waitFor({timeout:5000});
   const [download]=await Promise.all([page.waitForEvent("download",{timeout:5000}),page.getByRole("button",{name:"导出 Excel"}).click()]);
   assert.match(download.suggestedFilename(),/\.xlsx$/);
+  const exported=await fs.readFile(await download.path());
+  assert.match(exported.toString(),/管理员补签/);
+  assert.match(exported.toString(),/已核实出勤/);
   await page.getByRole("button",{name:"退出",exact:true}).click();
   await page.getByRole("heading",{name:"管理员登录"}).waitFor({timeout:5000});
   assert.equal(await page.locator("#recordsTbody tr").count(),0);

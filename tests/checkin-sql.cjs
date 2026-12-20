@@ -90,5 +90,28 @@ test("migration, least privilege, location validation, identity and admin report
   assert.deepEqual(await bind(firstDevice,code),{status:"other_device"});
   device=newDevice;
   assert.deepEqual(await submit(),{status:"already_signed"});
+  const days=await one(`select
+     ((now() at time zone 'Asia/Shanghai')::date-1)::text as yesterday,
+     (now() at time zone 'Asia/Shanghai')::date::text as today,
+     ((now() at time zone 'Asia/Shanghai')::date+1)::text as tomorrow`);
+  const correction=async(member,day,reason) => (await one("select public.admin_manual_checkin($1,$2,$3) as result",[member,day,reason])).result;
+  assert.equal((await one("select has_function_privilege('anon','public.admin_manual_checkin(uuid,date,text)','execute') as can_call")).can_call,false);
+  await assert.rejects(correction(a,days.yesterday,"已核实出勤"), e=>e.code==="42501");
+  await identity(admin,{is_admin:true});
+  assert.deepEqual(await correction(a,days.tomorrow,"已核实出勤"),{status:"invalid_date"});
+  assert.deepEqual(await correction(a,days.yesterday,"   "),{status:"invalid_reason"});
+  assert.deepEqual(await correction(admin,days.yesterday,"已核实出勤"),{status:"invalid_member"});
+  assert.deepEqual(await correction(a,days.today,"已有正常签到"),{status:"already_signed"});
+  assert.deepEqual(await correction(a,days.yesterday,"  已核实出勤  "),{status:"added"});
+  assert.deepEqual(await correction(a,days.yesterday,"再次补签"),{status:"already_signed"});
+  const record=await one("select id,verify_method,adjustment_reason,location_name from public.admin_checkin_page($1,$1,null,null,null,null,100)",[days.yesterday]);
+  assert.equal(record.verify_method,"管理员补签");
+  assert.equal(record.adjustment_reason,"已核实出勤");
+  assert.equal(record.location_name,"");
+  assert.equal((await one("select has_table_privilege('authenticated','public.checkin_manual_audit','delete') as can_delete")).can_delete,false);
+  await db.query("delete from public.checkin_records where id=$1",[record.id]);
+  await db.exec("reset role");
+  assert.deepEqual(await one("select actor_id,member_id,reason from public.checkin_manual_audit where record_id=$1",[record.id]),
+    {actor_id:admin,member_id:a,reason:"已核实出勤"});
  } finally { await db.close(); }
 });

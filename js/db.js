@@ -133,6 +133,11 @@
     if (response?.status !== "pending") throw new Error("未能解绑此成员");
     return {code,expiresAt:response.expires_at};
   }
+  function manualCheckin(memberId, day, reason) {
+    return request("/rest/v1/rpc/admin_manual_checkin",{
+      kind:"admin",method:"POST",body:{p_member:memberId,p_day:day,p_reason:reason}
+    });
+  }
   const memberAction = body => request("/functions/v1/checkin-members",{kind:"admin",method:"POST",body});
   const submit = pos => request("/rest/v1/rpc/submit_checkin", {
     kind: "user", method: "POST", body: {
@@ -201,7 +206,7 @@
   }
   window.CheckinDB = {
     isCloudMode, getLocalDateKey, getSettings, saveSettings, listRecords, deleteRecord,
-    userLogin, bindDevice, boundUsername: () => installation().username, listMembers, resetDevice, memberAction, adminLogin: (e,p) => login("admin",e,p),
+    userLogin, bindDevice, boundUsername: () => installation().username, listMembers, resetDevice, memberAction, manualCheckin, adminLogin: (e,p) => login("admin",e,p),
     getUserSession: () => getSession("user"), getAdminSession: () => getSession("admin"),
     userLogout: () => logout("user"), adminLogout: () => logout("admin"), submit,
     checkStatus: () => request("/rest/v1/rpc/checkin_status",{kind:"user",method:"POST",body:{p_device_token:installation().token}})
