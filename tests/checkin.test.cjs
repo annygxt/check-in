@@ -18,11 +18,11 @@ const reply = (data, status=200) => ({ok:status<300,status,text:async()=>JSON.st
 function auth(meta) {
   return reply({access_token:"test-user-token",expires_in:3600,user:{app_metadata:meta}});
 }
-test("the published config has no live endpoint or key", () => {
+test("production build pins the live project and uses a publishable key", () => {
   const window = {};
   vm.runInNewContext(read("js/config.js"), {window});
-  assert.equal(window.APP_CONFIG.SUPABASE_URL,"");
-  assert.equal(window.APP_CONFIG.SUPABASE_ANON_KEY,"");
+  assert.equal(window.APP_CONFIG.SUPABASE_URL,"https://jgbibqsauduljgjibwuj.supabase.co");
+  assert.match(window.APP_CONFIG.SUPABASE_ANON_KEY,/^sb_publishable_[\w-]+$/);
 });
 test("business date follows Beijing midnight", () => {
   const d=db(()=>{throw Error("unexpected request");});
