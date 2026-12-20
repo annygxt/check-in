@@ -1,49 +1,35 @@
-const CACHE_NAME = "checkin-pwa-v8";
-const STATIC_ASSETS = [
-  "./",
-  "./index.html",
-  "./css/style.css",
-  "./vendor/leaflet.css",
-  "./vendor/leaflet.js",
-  "./js/config.js",
-  "./js/db.js",
-  "./js/geo.js",
-  "./manifest.json",
-  "./icons/icon.svg",
-  "./icons/icon-192.png",
-  "./icons/icon-512.png"
-];
+const PREFIX = "checkin-static-" + self.registration.scope + "-";
+const CACHE = PREFIX + "v1";
+const ASSETS = new Set([
+  "index.html", "css/style.css", "js/db.js", "js/geo.js", "js/checkin.js",
+  "manifest.json", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png"
+].map(path => new URL(path,self.registration.scope).href));
 
-self.addEventListener("install", (event) => {
-  self.skipWaiting();
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => {})
-  );
+self.addEventListener("install", event => {
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll([...ASSETS])));
 });
-
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
-      )
-    )
-  );
-  self.clients.claim();
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(key => key.startsWith(PREFIX) && key !== CACHE).map(key => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
-
-self.addEventListener("fetch", (event) => {
+self.addEventListener("fetch", event => {
   if (event.request.method !== "GET") return;
-  const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin) return;
-
-  event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        return res;
-      })
-      .catch(() => caches.match(event.request))
-  );
+  const url = event.request.url;
+  // No service-worker caching for admin pages, config, Supabase or personalized responses.
+  if (!ASSETS.has(url)) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    try {
+      const response = await fetch(event.request);
+      if (response.ok && response.type === "basic" && response.url === url) {
+        try { await cache.put(event.request,response.clone()); } catch (_) {}
+      }
+      return response;
+    } catch (_) {
+      return (await cache.match(event.request)) || Response.error();
+    }
+  })());
 });

@@ -8,7 +8,6 @@
  * 5. 用户端“我的当前位置 vs 规定签到范围圈”直观对比小地图
  */
 (function () {
-  const ADDR_CACHE_KEY = "checkin_addr_cache_v1";
   const PI = Math.PI;
   const AXIS = 6378245.0;
   const EE = 0.00669342162296594323;
@@ -85,221 +84,6 @@
   }
 
   // ==================== 2. 地址缓存 ====================
-  function getAddrCache() {
-    try {
-      return JSON.parse(localStorage.getItem(ADDR_CACHE_KEY) || "{}");
-    } catch (_) {
-      return {};
-    }
-  }
-
-  function setAddrCache(key, val) {
-    try {
-      const cache = getAddrCache();
-      const keys = Object.keys(cache);
-      if (keys.length > 300) {
-        delete cache[keys[0]];
-      }
-      cache[key] = val;
-      localStorage.setItem(ADDR_CACHE_KEY, JSON.stringify(cache));
-    } catch (_) {}
-  }
-
-  // 将 Nominatim 结构化字段拼接为符合中文阅读习惯的具体地点名（省市区 + 路名门牌 + 具体建筑/地标）
-  function formatNominatimChineseAddress(data) {
-    if (!data) return "";
-    const a = data.address || {};
-    const city =
-      a.city || a.municipality || a.Prefecture || a.town || a.county || a.state || "";
-    const district =
-      a.city_district || a.district || a.borough || a.county || a.suburb || "";
-    const street = a.road || a.street || a.pedestrian || a.neighbourhood || a.quarter || "";
-    const houseNo = a.house_number ? `${a.house_number}号` : "";
-    const poi =
-      data.name ||
-      a.building ||
-      a.amenity ||
-      a.office ||
-      a.university ||
-      a.school ||
-      a.commercial ||
-      a.shop ||
-      a.tourism ||
-      a.residential ||
-      a.village ||
-      "";
-
-    let base = "";
-    if (city) base += city;
-    if (district && district !== city) base += district;
-    if (street) base += street + houseNo;
-
-    if (poi && !base.includes(poi)) {
-      return base ? `${base} · ${poi}` : poi;
-    }
-    if (base) return base;
-
-    // 兜底：将英文逗号倒序翻转成中文顺序
-    if (data.display_name) {
-      const parts = data.display_name
-        .split(",")
-        .map((s) => s.trim())
-        .filter((s) => s && !/^\d{5,6}$/.test(s) && s !== "中国" && s !== "China");
-      return parts.slice(0, 3).reverse().join("");
-    }
-    return "";
-  }
-
-  // ==================== 3. 逆地理编码：经纬度 (WGS-84) -> 具体中文地点名称 ====================
-  async function reverseGeocode(wgsLat, wgsLng) {
-    if (wgsLat == null || wgsLng == null || isNaN(wgsLat) || isNaN(wgsLng)) {
-      return "未知位置";
-    }
-    const lat = Number(wgsLat);
-    const lng = Number(wgsLng);
-    const cacheKey = `${lat.toFixed(4)},${lng.toFixed(4)}`;
-    const cached = getAddrCache()[cacheKey];
-    if (cached) return cached;
-
-    const amapKey = ((window.APP_CONFIG && window.APP_CONFIG.AMAP_WEB_KEY) || "").trim();
-
-    // 通道 1：如果配置了高德 Web 服务 Key，优先调用高德精准建筑/POI 逆地理编码
-    if (amapKey) {
-      try {
-        const [gLat, gLng] = wgs84ToGcj02(lat, lng);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3500);
-        const res = await fetch(
-          `https://restapi.amap.com/v3/geocode/regeo?key=${encodeURIComponent(
-            amapKey
-          )}&location=${gLng.toFixed(6)},${gLat.toFixed(6)}&extensions=all&radius=200`,
-          { signal: controller.signal }
-        );
-        clearTimeout(timer);
-        if (res.ok) {
-          const json = await res.json();
-          if (json && json.status === "1" && json.regeocode) {
-            const fmt = json.regeocode.formatted_address || "";
-            const pois = json.regeocode.pois || [];
-            const full =
-              pois.length > 0 && pois[0].name && !fmt.includes(pois[0].name)
-                ? `${fmt}（${pois[0].name}附近）`
-                : fmt;
-            if (full) {
-              setAddrCache(cacheKey, full);
-              return full;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-
-    // 通道 2（免 Key 默认）：OpenStreetMap Nominatim 中文街道/建筑级解析
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3800);
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(
-          6
-        )}&lon=${lng.toFixed(6)}&zoom=18&addressdetails=1&accept-language=zh-CN`,
-        { signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (res.ok) {
-        const data = await res.json();
-        const addr = formatNominatimChineseAddress(data);
-        if (addr) {
-          setAddrCache(cacheKey, addr);
-          return addr;
-        }
-      }
-    } catch (_) {}
-
-    // 通道 3（全球高速 CDN 兜底）：BigDataCloud 免 Key 中文行政区/街道解析
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const res = await fetch(
-        `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat.toFixed(
-          6
-        )}&longitude=${lng.toFixed(6)}&localityLanguage=zh`,
-        { signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (res.ok) {
-        const d = await res.json();
-        const parts = [];
-        if (d.principalSubdivision) parts.push(d.principalSubdivision);
-        if (d.city && d.city !== d.principalSubdivision) parts.push(d.city);
-        if (d.locality && !parts.includes(d.locality)) parts.push(d.locality);
-        const text = parts.join("");
-        if (text) {
-          const finalAddr = `${text}附近`;
-          setAddrCache(cacheKey, finalAddr);
-          return finalAddr;
-        }
-      }
-    } catch (_) {}
-
-    return `位置 (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
-  }
-
-  // ==================== 4. 地名搜索：输入具体名称查找候选地点 ====================
-  async function searchPlaces(keyword) {
-    const q = String(keyword || "").trim();
-    if (!q) return [];
-
-    const amapKey = ((window.APP_CONFIG && window.APP_CONFIG.AMAP_WEB_KEY) || "").trim();
-    if (amapKey) {
-      try {
-        const res = await fetch(
-          `https://restapi.amap.com/v3/place/text?key=${encodeURIComponent(
-            amapKey
-          )}&keywords=${encodeURIComponent(q)}&offset=6&page=1&extensions=base`
-        );
-        if (res.ok) {
-          const json = await res.json();
-          if (json && json.status === "1" && Array.isArray(json.pois)) {
-            return json.pois
-              .filter((p) => p.location && p.location.includes(","))
-              .map((p) => {
-                const [gLng, gLat] = p.location.split(",").map(Number);
-                const [wLat, wLng] = gcj02ToWgs84(gLat, gLng);
-                return {
-                  name: p.name,
-                  address: `${p.pname || ""}${p.cityname || ""}${p.adname || ""}${
-                    p.address || ""
-                  }`,
-                  lat: wLat,
-                  lng: wLng
-                };
-              });
-          }
-        }
-      } catch (_) {}
-    }
-
-    // 免 Key 默认搜索：Nominatim 中文地名/建筑搜索
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(
-        q
-      )}&addressdetails=1&limit=6&accept-language=zh-CN`
-    );
-    if (!res.ok) throw new Error("搜索服务暂时繁忙，请直接在下方地图上拖动或点击选点");
-    const list = await res.json();
-    return (list || []).map((item) => {
-      const formatted = formatNominatimChineseAddress(item);
-      const shortName = item.name || formatted.split(" · ").pop() || q;
-      return {
-        name: shortName,
-        address: formatted || item.display_name || "",
-        lat: Number(Number(item.lat).toFixed(6)),
-        lng: Number(Number(item.lon).toFixed(6))
-      };
-    });
-  }
-
-  // ==================== 5. 地图图层与自定义高清 SVG 标记 ====================
   function addChineseMapLayer(map) {
     // 高德中文街道/建筑高清瓦片（HTTPS 免 Key 直连，国内秒加载，含完整中文楼宇/道路/地铁名）
     const amapLayer = L.tileLayer(
@@ -329,17 +113,6 @@
     });
   }
 
-  function createUserDotIcon() {
-    return L.divIcon({
-      className: "custom-user-dot",
-      html: `<div style="width:22px;height:22px;border-radius:50%;background:rgba(239,68,68,0.22);display:flex;align-items:center;justify-content:center;">
-        <div style="width:12px;height:12px;border-radius:50%;background:#ef4444;border:2.5px solid #fff;box-shadow:0 2px 5px rgba(0,0,0,0.3);"></div>
-      </div>`,
-      iconSize: [22, 22],
-      iconAnchor: [11, 11]
-    });
-  }
-
   // ==================== 6. 管理后台：可视化点击/拖拽选点与签到范围圈地图 ====================
   function createAdminPickerMap(containerId, opts) {
     if (typeof L === "undefined") return null;
@@ -364,17 +137,11 @@
       fillOpacity: 0.16
     }).addTo(map);
 
-    async function handleGcjPicked(pickedGcjLat, pickedGcjLng) {
+    function handleGcjPicked(pickedGcjLat, pickedGcjLng) {
       marker.setLatLng([pickedGcjLat, pickedGcjLng]);
       circle.setLatLng([pickedGcjLat, pickedGcjLng]);
-      const [wLat, wLng] = gcj02ToWgs84(pickedGcjLat, pickedGcjLng);
-      if (opts.onPick) {
-        opts.onPick({ lat: wLat, lng: wLng, resolving: true, address: "" });
-      }
-      const address = await reverseGeocode(wLat, wLng);
-      if (opts.onPick) {
-        opts.onPick({ lat: wLat, lng: wLng, resolving: false, address });
-      }
+      const [lat, lng] = gcj02ToWgs84(pickedGcjLat, pickedGcjLng);
+      opts.onPick?.({lat, lng});
     }
 
     map.on("click", (e) => {
@@ -405,141 +172,57 @@
   }
 
   // ==================== 7. 用户端：仅展示当前所在位置的简洁小地图（不展示与标准地点的差距） ====================
-  let userSimpleMapInstance = null;
-
-  function renderCurrentLocationMap(containerId, userLat, userLng) {
-    if (typeof L === "undefined") return;
-    const el = document.getElementById(containerId);
-    if (!el) return;
-
-    if (userSimpleMapInstance) {
-      userSimpleMapInstance.remove();
-      userSimpleMapInstance = null;
-    }
-
-    if (userLat == null || userLng == null) {
-      el.classList.add("hidden");
-      return;
-    }
-    el.classList.remove("hidden");
-
-    const [uGLat, uGLng] = wgs84ToGcj02(userLat, userLng);
-    const map = L.map(containerId, {
-      zoomControl: false,
-      attributionControl: false,
-      dragging: false,
-      scrollWheelZoom: false,
-      doubleClickZoom: false,
-      boxZoom: false,
-      keyboard: false
-    }).setView([uGLat, uGLng], 16);
-
-    userSimpleMapInstance = map;
-    addChineseMapLayer(map);
-    L.marker([uGLat, uGLng], { icon: createUserDotIcon() }).addTo(map);
-
-    setTimeout(() => map.invalidateSize(), 60);
-  }
-
   // ==================== 8. 手机+电脑全兼容高可用定位（高精度 GPS + 室内基站/Wi-Fi 自动降级兜底） ====================
-  function getBestPosition(options) {
-    const opts = Object.assign(
-      { desiredAccuracy: 40, sampleWindowMs: 2800, maxTimeoutMs: 11000 },
-      options || {}
-    );
-
+  function getBestPosition(options = {}) {
+    const {desiredAccuracy = 35, maxAccuracy = 100, maxTimeoutMs = 12000,
+      maxAgeMs = 15000, sampleWindowMs = 3200} = options;
     return new Promise((resolve, reject) => {
-      if (!navigator.geolocation) {
-        reject({ code: -1, message: "当前浏览器不支持定位" });
-        return;
+      const service = navigator.geolocation;
+      if (!service) { reject({code:-1,message:"当前浏览器不支持定位"}); return; }
+      let best = null, watchId = null, ended = false, fallbackStarted = false;
+      let sampleTimer, fallbackTimer, hardTimer, lastError;
+      const fresh = p => p && Number.isFinite(p.timestamp) && p.timestamp >= Date.now() - maxAgeMs
+        && p.timestamp <= Date.now() + 1000;
+      function finish(error) {
+        if (ended) return;
+        ended = true;
+        if (watchId !== null) service.clearWatch(watchId);
+        [sampleTimer, fallbackTimer, hardTimer].forEach(clearTimeout);
+        if (!error && fresh(best) && best.coords.accuracy <= maxAccuracy) resolve(best);
+        else reject(error || (best ? {code:4,message:"定位精度不足，请靠近窗边或到室外重试"}
+          : lastError || {code:3,message:"定位超时"}));
       }
-
-      let bestPos = null;
-      let lastErr = null;
-      let settled = false;
-      let watchId = null;
-      let sampleTimer = null;
-      let fallbackTimer = null;
-      let hardTimer = null;
-
-      function finish(pos, err) {
-        if (settled) return;
-        settled = true;
-        if (watchId !== null) {
-          try { navigator.geolocation.clearWatch(watchId); } catch (_) {}
-        }
-        if (sampleTimer) clearTimeout(sampleTimer);
-        if (fallbackTimer) clearTimeout(fallbackTimer);
-        if (hardTimer) clearTimeout(hardTimer);
-        if (pos) resolve(pos);
-        else reject(err || { code: 3, message: "定位超时" });
-      }
-
-      function onPositionCandidate(pos) {
-        if (!pos || !pos.coords) return;
-        if (!bestPos || pos.coords.accuracy < bestPos.coords.accuracy) {
-          bestPos = pos;
-        }
-        if (pos.coords.accuracy <= opts.desiredAccuracy) {
-          finish(bestPos, null);
-          return;
-        }
-        if (!sampleTimer) {
-          sampleTimer = setTimeout(() => {
-            finish(bestPos, null);
-          }, opts.sampleWindowMs);
+      function candidate(pos) {
+        if (ended || !fresh(pos) || !pos.coords) return;
+        const {latitude, longitude, accuracy} = pos.coords;
+        if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+            !Number.isFinite(longitude) || Math.abs(longitude) > 180 ||
+            !Number.isFinite(accuracy) || accuracy <= 0) return;
+        if (!fresh(best) || accuracy <= best.coords.accuracy) best = pos;
+        if (accuracy <= desiredAccuracy) finish();
+        else if (accuracy <= maxAccuracy && sampleTimer == null) {
+          sampleTimer = setTimeout(() => { sampleTimer = undefined; if (fresh(best)) finish(); }, sampleWindowMs);
         }
       }
-
-      // 室内兜底通道：启用 enableHighAccuracy: false（调用手机系统融合 Wi-Fi / 基站定位，解决室内收不到 GPS 卫星导致的超时失败）
-      function triggerLowAccuracyFallback() {
-        if (settled) return;
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            if (!bestPos || pos.coords.accuracy < bestPos.coords.accuracy) {
-              bestPos = pos;
-            }
-            finish(bestPos, null);
-          },
-          (err) => {
-            lastErr = err;
-            if (bestPos) finish(bestPos, null);
-          },
-          {
-            enableHighAccuracy: false,
-            timeout: 6000,
-            maximumAge: 180000
-          }
-        );
+      function error(err) {
+        if (ended) return;
+        lastError = err;
+        if (err?.code === 1) finish(err);
+        else startFallback();
       }
-
-      hardTimer = setTimeout(() => {
-        if (bestPos) finish(bestPos, null);
-        else finish(null, lastErr || { code: 3, message: "定位超时" });
-      }, opts.maxTimeoutMs);
-
-      // 如果 3.5 秒内高精度 GPS 还没拿到卫星信号（典型室内场景），自动并行启动系统 Wi-Fi/基站融合定位
-      fallbackTimer = setTimeout(triggerLowAccuracyFallback, 3500);
-
-      // 主通道：优先尝试高精度 GPS（允许 15 秒内的系统新鲜定位缓存，避免安卓室内冷启动卡死）
-      watchId = navigator.geolocation.watchPosition(
-        onPositionCandidate,
-        (err) => {
-          lastErr = err;
-          if (err && err.code === 1) {
-            // code 1 = 权限被系统或浏览器明确拒绝，直接结束
-            finish(null, err);
-            return;
-          }
-          // code 2 / code 3（室内无 GPS 信号），立刻触发系统融合网络定位兜底
-          triggerLowAccuracyFallback();
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: 6500,
-          maximumAge: 15000
-        }
-      );
+      function startFallback() {
+        if (ended || fallbackStarted) return;
+        fallbackStarted = true;
+        service.getCurrentPosition(candidate, error, {
+          enableHighAccuracy:false, timeout:6000, maximumAge:maxAgeMs
+        });
+      }
+      fallbackTimer = setTimeout(startFallback, 3500);
+      hardTimer = setTimeout(() => finish(), maxTimeoutMs);
+      watchId = service.watchPosition(candidate, error, {
+        enableHighAccuracy:true, timeout:6500, maximumAge:Math.min(3000,maxAgeMs)
+      });
+      if (ended) service.clearWatch(watchId);
     });
   }
 
@@ -548,19 +231,14 @@
     if (err.code === 1) {
       return "定位权限被拦截：除网页允许外，请检查手机【系统设置 -> 隐私/应用权限】是否允许该浏览器使用位置，并开启手机 GPS 总开关";
     }
-    if (err.code === 2 || err.code === 3) {
-      return "室内卫星信号弱或当前浏览器不支持国内网络定位（安卓 Chrome 在国内无法连谷歌定位服务，建议换用【微信】或【手机自带浏览器 / Safari】打开）";
-    }
+    if (err.code === 2 || err.code === 3) return "暂时无法获取位置，请移到开阔处后重试";
     return err.message || "定位失败，请重试";
   }
 
   window.CheckinGeo = {
     wgs84ToGcj02,
     gcj02ToWgs84,
-    reverseGeocode,
-    searchPlaces,
     createAdminPickerMap,
-    renderCurrentLocationMap,
     getBestPosition,
     formatGeoErrorMessage
   };
